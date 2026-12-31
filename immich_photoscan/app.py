@@ -165,7 +165,7 @@ def views(ps):
             id=p["id"], scan_id=p["scan_id"], stack_id=p["stack_id"], box=p["box"], quarter=p["quarter"] % 4, adj={**imaging.ADJ, **p["adj"]},
             date=dict(prec=p["date_prec"], y=p["y"], m=p["m"], d=p["d"], circa=bool(p["circa"])), taken=t,
             description=p["description"], full_description=b["description"], place_id=p["place_id"], place=b["place"],
-            faces=[dict(id=f["id"], person=f["person"], rect=r) for f, r in people.visible(p)], tags=p["tags"], album=p["album"], approved=bool(p["approved"]), key=f"{imaging.look_key(p)}-{born(p)}", empty=imaging.has_empty(p["box"], *sizes[p["scan_id"]]), cut=f"{people.cut_key(p)}-{born(p)}", dups=dups,
+            faces=[dict(id=f["id"], person=f["person"], rect=r) for f, r in people.visible(p)], tags=p["tags"], album=p["album"], approved=bool(p["approved"]), skipped=p["skipped"], missing=meta.missing(p), key=f"{imaging.look_key(p)}-{born(p)}", empty=imaging.has_empty(p["box"], *sizes[p["scan_id"]]), cut=f"{people.cut_key(p)}-{born(p)}", dups=dups,
             status=immich.state_of(p, b), error=p["upload_error"], immich_url=f"{config.IMMICH_URL}/photos/{p['immich_id']}" if p["immich_id"] and not p["immich_missing"] else None))
     return out
 
@@ -193,13 +193,16 @@ def lists():
     return dict(places=db.rows("SELECT * FROM places ORDER BY label COLLATE NOCASE"),
                 recent_places=[x["id"] for x in db.rows("SELECT id FROM places WHERE used_at IS NOT NULL ORDER BY used_at DESC LIMIT 5")],
                 recent_dates=dates, stacks=db.rows("SELECT * FROM stacks ORDER BY id DESC"),
-                people=db.rows("SELECT id, name, birth, hidden, thumb, used_at, immich_id IS NOT NULL linked FROM people ORDER BY name COLLATE NOCASE"), tags=list(tags), albums=list(albums), immich=bool(config.IMMICH_URL and config.IMMICH_KEY))
+                people=db.rows("SELECT id, name, birth, hidden, thumb, used_at, immich_id IS NOT NULL linked FROM people ORDER BY name COLLATE NOCASE"), tags=list(tags), albums=list(albums), required=meta.required(), immich=bool(config.IMMICH_URL and config.IMMICH_KEY))
 
 
 # ---------- scanner ----------
 @app.get("/api/scanners")
 def scanners(refresh: bool = False):
-    return scanner.devices(refresh)
+    """key identifies a scanner even after it has been unplugged; used marks the one that scanned last."""
+    last = db.one("SELECT device FROM scans WHERE device IS NOT NULL ORDER BY id DESC LIMIT 1")
+    last = last and scanner.setting_key(last["device"])
+    return [{**d, "key": scanner.setting_key(d["id"]), "used": scanner.setting_key(d["id"]) == last} for d in scanner.devices(refresh)]
 
 
 @app.get("/api/scanners/options")
@@ -269,7 +272,7 @@ def scan_ready(i: int, b: Ready):
 
 def _untouched(i):
     if db.one("SELECT id FROM photos WHERE scan_id=? AND deleted=0 AND (approved=1 OR immich_id IS NOT NULL OR upload_state IS NOT NULL)", i):
-        raise ValueError(tr("The scan has approved or uploaded photos and therefore cannot be reset or deleted."))
+        raise ValueError(tr("The scan has approved or uploaded photos, so photos cannot be found again on it."))
 
 
 @app.post("/api/scans/{i}/redetect")
@@ -282,12 +285,12 @@ def redetect(i: int):
 
 @app.delete("/api/scans/{i}")
 def scan_delete(i: int):
+    """Deletes the original and its photos here. Immich is never touched."""
     s = get("scans", i)
     if s["status"] in ("scanning", "processing"):
         raise ValueError(tr("Wait until the scan has finished."))
-    _untouched(i)
-    if db.one("SELECT id FROM photos WHERE scan_id=? AND immich_id IS NOT NULL", i):
-        raise ValueError(tr("A photo from the scan has been uploaded. The original is kept."))
+    if db.one("SELECT id FROM photos WHERE scan_id=? AND upload_state IS NOT NULL", i):
+        raise ValueError(tr("Wait until the upload has finished."))
     for p in db.rows("SELECT * FROM photos WHERE scan_id=?", i):
         if p["export_path"]:
             meta.remove_export(p["export_path"])
@@ -357,6 +360,7 @@ class Settings(BaseModel):
     tags: Optional[list[str]] = Field(None, max_length=50)
     flip: Optional[dict[str, bool]] = None
     fill: Optional[Literal["white", "black"]] = None
+    required: Optional[dict[Literal["date", "place", "people", "description"], Literal["", "yes", "unknown"]]] = None
     lang: Optional[Literal["en", "da", "de", "es", "fr"]] = None
     meta_lang: Optional[Literal["en", "da", "de", "es", "fr"]] = None
     scanner: Optional[dict[str, dict[Literal["brightness", "contrast"], int]]] = None
@@ -365,7 +369,7 @@ class Settings(BaseModel):
 @app.get("/api/settings")
 def settings():
     last = db.one("SELECT p.* FROM photos p JOIN scans s ON s.id=p.scan_id WHERE deleted=0 AND s.status='done' ORDER BY p.id DESC LIMIT 1")
-    return dict(adj={**imaging.ADJ, **db.setting("adj", {})}, scanner=db.setting("scanner", {}), tags=db.setting("tags", []), flip=db.setting("flip", {}), fill=imaging.fill_color(), lang=i18n.lang(), meta_lang=i18n.meta_lang(), languages=LANGUAGES, sample=last["id"] if last else None)
+    return dict(adj={**imaging.ADJ, **db.setting("adj", {})}, scanner=db.setting("scanner", {}), tags=db.setting("tags", []), flip=db.setting("flip", {}), fill=imaging.fill_color(), required=meta.required(), lang=i18n.lang(), meta_lang=i18n.meta_lang(), languages=LANGUAGES, sample=last["id"] if last else None)
 
 
 @app.put("/api/settings")
@@ -383,6 +387,8 @@ def settings_save(b: Settings):
             i18n.choose(meta_lang=b.lang)
     if b.meta_lang:
         i18n.choose(meta_lang=b.meta_lang)
+    if b.required is not None:
+        db.set_setting("required", meta.required() | b.required)
     if b.fill:
         db.set_setting("fill", b.fill)
     if b.scanner is not None:
@@ -461,10 +467,15 @@ class PhotoIn(BaseModel):
     tags: Optional[list[str]] = None
     album: Optional[str] = Field(None, max_length=200)
     approved: Optional[bool] = None
+    skipped: Optional[list[Literal["place", "people", "description"]]] = None
 
 
 def clean_list(v):
     return list(dict.fromkeys(x.strip()[:100] for x in v if x.strip()))
+
+
+def field_names():
+    return dict(date=tr("Date"), place=tr("Place"), people=tr("People"), description=tr("Description"))
 
 
 @app.patch("/api/photos/{i}")
@@ -498,10 +509,18 @@ def photo_patch(i: int, b: PhotoIn):
             v["tags"] = clean_list(b.tags or [])
         if "album" in sent:
             v["album"] = (b.album or "").strip()
+        # What is filled in is no longer unknown
+        now = p | v
+        skipped = set(p["skipped"] if b.skipped is None else b.skipped)
+        skipped -= {k for k, on in dict(place=now["place_id"], people=any(f["person"] for f in now["faces"]), description=now["description"]).items() if on}
+        if skipped != set(p["skipped"]):
+            v["skipped"] = sorted(skipped)
         if b.approved is not None:
-            if b.approved and not (v.get("date_prec") or p["date_prec"]):
-                raise ValueError(tr("Choose a year, or mark the date as unknown."))
+            if b.approved and not p["approved"] and (left := meta.missing(p | v)):
+                raise ValueError(tr("Still missing: {list}.", list=", ".join(field_names()[k] for k in left)))
             v["approved"] = int(b.approved)
+        elif p["approved"] and set(meta.missing(p | v)) - set(meta.missing(p)):
+            v["approved"] = 0  # something required has been removed, so it has to be looked at again
         if v:
             db.update("photos", i, updated=db.now(), **v)
     if {"box", "quarter", "adj"} & sent:
@@ -519,6 +538,25 @@ def photo_delete(i: int):
     if p["export_path"]:
         meta.remove_export(p["export_path"])
     db.update("photos", i, deleted=1, export_key=None, export_path=None)
+
+
+class Ids(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+
+
+@app.post("/api/photos/delete")
+def photos_delete(b: Ids):
+    """Deletes photos here, all or none. What is in Immich stays there."""
+    if any(photo(i)["upload_state"] for i in b.ids):
+        raise ValueError(tr("Wait until the upload has finished."))
+    for i in b.ids:
+        photo_delete(i)
+
+
+@app.post("/api/photos/restore")
+def photos_restore(b: Ids):
+    for i in b.ids:
+        photo_restore(i)
 
 
 @app.post("/api/photos/{i}/restore")
@@ -584,10 +622,6 @@ def photo_split(i: int, b: Split):
     return {"id": worker.add_photo(get("scans", p["scan_id"]), two, like=p)}
 
 
-class Ids(BaseModel):
-    ids: list[int]
-
-
 @app.post("/api/photos/merge")
 def photo_merge(b: Ids):
     ps = [open_photo(i) for i in dict.fromkeys(b.ids)]
@@ -629,7 +663,10 @@ _render = threading.Semaphore(4)
 
 
 @app.get("/api/photos/{i}/image")
-def photo_image(i: int, size: int = 400):
+def photo_image(i: int, size: int = 400, full: bool = False):
+    """The finished photo as a preview, or in the scan's own resolution with full."""
+    if full:
+        return _photo_full(i)
     size = min((s for s in (400, 1600) if s >= size), default=1600)
     p = get("photos", i)
     f = config.CACHE / f"foto-{i:06d}-{size}-{imaging.look_key(p)}.jpg"
@@ -646,6 +683,20 @@ def photo_image(i: int, size: int = 400):
 
 
 _full = threading.Semaphore(1)  # a whole scan takes a lot of memory
+
+
+def _photo_full(i):
+    p = photo(i)
+    f = config.CACHE / f"foto-{i:06d}-full-{imaging.look_key(p)}.jpg"
+    if not f.exists():
+        with _full:
+            if not f.exists():
+                tmp = config.TMP / f"{secrets.token_hex(8)}.jpg"
+                cv2.imwrite(str(tmp), imaging.render_full(p), [cv2.IMWRITE_JPEG_QUALITY, 92])
+                for old in config.CACHE.glob(f"foto-{i:06d}-full-*.jpg"):
+                    old.unlink(missing_ok=True)
+                tmp.replace(f)
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/photos/{i}/base")

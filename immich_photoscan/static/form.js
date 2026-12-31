@@ -6,9 +6,12 @@ const monthNames = month => Array.from({length: 12}, (_, i) => new Intl.DateTime
 const MON = monthNames('short').map(x => x.replace('.', '')), MONTHS = monthNames('long');
 const longDate = (y, m, d) => new Intl.DateTimeFormat(LANG === 'en' ? 'en-GB' : LANG, {dateStyle: 'long'}).format(new Date(y, m - 1, d));
 
-function dateField(v, L, save) {
+/** The heading of a field, marked when it has to be filled in */
+const legend = (text, rule) => h('legend', {}, text, rule && h('span', {class: 'req'}, t('Required')));
+
+function dateField(v, L, save, rule) {
   const d = {prec: null, y: null, m: null, d: null, circa: false, ...v.date};
-  const box = h('fieldset', {}, h('legend', {}, t('Date'))), body = h('div', {class: 'stack tight'});
+  const box = h('fieldset', {'data-field': 'date'}, legend(t('Date'), rule)), body = h('div', {class: 'stack tight'});
   box.append(body);
   const set = x => { Object.assign(d, x); draw(); save({date: {prec: d.prec, y: d.y, m: d.m, d: d.d, circa: d.circa}}); };
   const prec = x => x.d && x.m ? 'day' : x.m ? 'month' : 'year';
@@ -26,7 +29,7 @@ function dateField(v, L, save) {
       })),
       h('div', {class: 'row'}, h('div', {style: 'width:92px'}, year),
         h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: d.circa, disabled: !known, 'data-f': 'c', onchange: e => set({circa: e.target.checked})}), t('Approx.')),
-        h('button', {type: 'button', class: d.prec === 'unknown' ? 'on' : '', onclick: () => set(d.prec === 'unknown' ? {prec: null} : {prec: 'unknown', y: null, m: null, d: null, circa: false})}, t('Unknown'))),
+        (rule !== 'yes' || d.prec === 'unknown') && h('button', {type: 'button', class: d.prec === 'unknown' ? 'on' : '', onclick: () => set(d.prec === 'unknown' ? {prec: null} : {prec: 'unknown', y: null, m: null, d: null, circa: false})}, t('Unknown'))),
       h('div', {class: 'months', role: 'group', 'aria-label': t('Month')}, MON.map((n, i) => h('button', {type: 'button', disabled: !known, 'data-f': 'm' + i, 'aria-label': MONTHS[i],
         'aria-pressed': String(d.m === i + 1), class: d.m === i + 1 ? 'on' : '', onclick: () => { const x = {...d, m: d.m === i + 1 ? null : i + 1, d: null}; set({m: x.m, d: null, prec: prec(x)}); }}, n))),
       days > 0 && h('label', {class: 'row small'}, t('Day'), h('select', {style: 'width:110px', 'data-f': 'd', onchange: e => { const x = +e.target.value || null; set({d: x, prec: prec({...d, d: x})}); }},
@@ -82,9 +85,9 @@ function L_map(el) {
   return m;
 }
 
-function placeField(v, L, save, reload) {
+function placeField(v, L, save, reload, rule, skip) {
   let id = v.place_id ?? null;
-  const body = h('div', {class: 'stack tight'}), set = x => { id = x; draw(); save({place_id: x}); };
+  const body = h('div', {class: 'stack tight'}), set = x => { id = x; if (x) skip.off('place'); draw(); save({place_id: x}); };
   const dialog = place => placeDialog(L, place, async p => { await reload(); if (p) { const i = L.places.findIndex(x => x.id === p.id); if (i < 0) L.places.push(p); else L.places[i] = p; set(p.id); } else set(null); });
   function draw() {
     const rec = L.recent_places.map(i => L.places.find(p => p.id === i)).filter(Boolean);
@@ -92,10 +95,11 @@ function placeField(v, L, save, reload) {
       rec.length && h('div', {class: 'chips', role: 'group', 'aria-label': t('Recent places')}, rec.map(p => h('button', {type: 'button', class: p.id === id ? 'on' : '', onclick: () => set(p.id)}, p.label))),
       h('div', {class: 'row'}, h('select', {class: 'grow', style: 'width:auto', 'aria-label': t('Choose place'), onchange: e => set(+e.target.value || null)}, h('option', {value: ''}, t('No place')), L.places.map(p => h('option', {value: p.id, selected: p.id === id}, p.label))),
         id && h('button', {type: 'button', onclick: () => dialog(L.places.find(p => p.id === id))}, t('Edit')), h('button', {type: 'button', onclick: () => dialog()}, t('New place'))),
+      skip.button('place', t('Unknown place'), rule, !id, draw),
     ].filter(Boolean));
   }
   draw();
-  return h('fieldset', {}, h('legend', {}, t('Place')), body);
+  return h('fieldset', {'data-field': 'place'}, legend(t('Place'), rule), body);
 }
 
 let uid = 0;
@@ -119,20 +123,35 @@ export function tokens(title, key, v, options, save) {
 }
 
 /** v: values, L: lists, save(change), reload(): fetch the lists again */
-export function metaForm(v, L, save, reload, {description = true, people} = {}) {
+export function metaForm(v, L, save, reload, {description = true, people, rules = {}} = {}) {
+  // Fields deliberately marked as unknown. Only offered where the settings allow it.
+  const marked = new Set(v.skipped || []);
+  const skip = {off: k => marked.delete(k), button: (k, text, rule, empty, redraw) => rule === 'unknown' && h('button', {type: 'button', class: 'skip' + (marked.has(k) && empty ? ' on' : ''), disabled: !empty, 'aria-pressed': String(marked.has(k) && empty), onclick: () => { marked.has(k) ? marked.delete(k) : marked.add(k); redraw(); save({skipped: [...marked]}); }}, text)};
+  let timer, pending = null;
   // Batches have people without boxes; photos pass in their own controller
   let ids = [...(v.people || [])];
   const ctl = people || {people: () => ids.map(id => ({id})), add(id) { ids = [...ids, id]; save({people: ids}); }, remove(id) { ids = ids.filter(x => x !== id); save({people: ids}); }};
-  const persons = peopleField(L, ctl);
+  const persons = peopleField(L, ctl), noPeople = h('div', {hidden: rules.people !== 'unknown'});
+  const drawNoPeople = () => { const n = ctl.people().length; if (n) skip.off('people'); noPeople.replaceChildren(skip.button('people', t('No one, or unknown'), rules.people, !n, drawNoPeople) || ''); };
+  persons.dataset.field = 'people'; persons.querySelector('legend').replaceWith(legend(t('People'), rules.people)); persons.append(noPeople); drawNoPeople();
+  const text = h('textarea', {value: v.description || '', 'aria-label': t('Description'), placeholder: t('Optional. The date is put in front automatically.'), oninput: e => { pending = e.target.value; if (pending.trim()) skip.off('description'); drawNoText(); clearTimeout(timer); timer = setTimeout(flush, 600); }, onblur: () => flush()});
+  if (rules.description) text.placeholder = t('The date is put in front automatically.');
+  const noText = h('div', {hidden: rules.description !== 'unknown', style: 'margin-top:6px'});
+  const drawNoText = () => noText.replaceChildren(skip.button('description', t('Nothing to tell'), rules.description, !text.value.trim(), drawNoText) || '');
+  drawNoText();
   const al = 'dl' + ++uid;
-  let timer, pending = null;
   const flush = () => { clearTimeout(timer); if (pending != null) { const x = pending; pending = null; return save({description: x}); } };
-  const el = h('div', {class: 'stack'}, dateField(v, L, save),
-    description && h('label', {class: 'fld'}, h('span', {class: 'leg'}, t('Description')), h('textarea', {value: v.description || '', placeholder: t('Optional. The date is put in front automatically.'), oninput: e => { pending = e.target.value; clearTimeout(timer); timer = setTimeout(flush, 600); }, onblur: flush})),
-    placeField(v, L, save, reload), persons, tokens(t('Tags'), 'tags', v, L.tags, save),
+  const el = h('div', {class: 'stack'}, dateField(v, L, save, rules.date),
+    description && h('fieldset', {'data-field': 'description'}, legend(t('Description'), rules.description), text, noText),
+    placeField(v, L, save, reload, rules.place, skip), persons, tokens(t('Tags'), 'tags', v, L.tags, save),
     h('label', {class: 'fld'}, h('span', {class: 'leg'}, t('Album in Immich')), h('input', {value: v.album || '', list: al, placeholder: t('Optional'), onchange: e => save({album: e.target.value})}), h('datalist', {id: al}, L.albums.map(x => h('option', {value: x})))));
   el.flush = flush;
-  el.redrawPeople = persons.redraw;
+  el.redrawPeople = () => { persons.redraw(); drawNoPeople(); };
+  /** Point out the fields that still have to be filled in */
+  el.point = missing => {
+    for (const f of el.querySelectorAll('[data-field]')) f.classList.toggle('lacks', missing.includes(f.dataset.field));
+    el.querySelector('.lacks')?.scrollIntoView({block: 'center', behavior: 'smooth'});
+  };
   return el;
 }
 

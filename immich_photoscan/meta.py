@@ -47,6 +47,21 @@ def date_text(p, lang=None):
     return s[0].upper() + s[1:]
 
 
+# What has to be filled in before a photo can be approved. "yes": always, "unknown": or be marked as unknown.
+REQUIRED = {"date": "unknown", "place": "", "people": "", "description": ""}
+
+
+def required():
+    return {**REQUIRED, **db.setting("required", {})}
+
+
+def missing(p):
+    """The required fields that are neither filled in nor, where it is allowed, marked as unknown."""
+    filled = dict(date=p["date_prec"] not in (None, "unknown"), place=p["place_id"], people=any(f["person"] for f in p["faces"]), description=p["description"].strip())
+    unknown = set(p["skipped"]) | ({"date"} if p["date_prec"] == "unknown" else set())
+    return [k for k, rule in required().items() if rule and not filled[k] and not (rule == "unknown" and k in unknown)]
+
+
 def taken(p):
     """Noon + one minute per photo with the same date, so the order is kept."""
     if not p["date_base"]:

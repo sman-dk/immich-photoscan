@@ -79,19 +79,63 @@ export function peopleField(L, ctl) {
   return el;
 }
 
-/** Photo with boxes. get(): faces, set(list): save, date(): the photo's date */
-export function faceStage(src, alt, L, {get, set, date}) {
-  const im = h('img', {src, alt, draggable: false}), layer = h('div', {class: 'faces'}), wrap = h('div', {class: 'facewrap'}, im, layer), el = h('div', {class: 'facestage'}, wrap);
-  let sel = null, pop = null, drag = null;
+/** Photo with boxes, which can be zoomed. get(): faces, set(list): save, date(): the photo's date, size: the finished photo's pixels, full: its address in full resolution */
+export function faceStage(src, alt, L, {get, set, date, size, full}) {
+  const im = h('img', {src, alt, draggable: false}), layer = h('div', {class: 'faces'}), wrap = h('div', {class: 'facewrap'}, im, layer);
+  const pct = h('span', {class: 'bigpct'}), note = h('span', {class: 'bignote', role: 'status'});
+  const btn = (text, title, onclick) => h('button', {type: 'button', title, 'aria-label': title, onclick}, text);
+  const bOut = btn('−', t('Zoom out'), () => zoomTo(zoom() / 1.5)), bIn = btn('+', t('Zoom in'), () => zoomTo(zoom() * 1.5)), bFit = btn(t('Fit'), t('Show the whole image'), () => { z = 0; layout(); }), bOne = btn('1:1', t('One image pixel per screen pixel'), () => zoomTo(one()));
+  const bNew = btn(t('Mark a face'), t('Drag a box around a face. Without this, dragging moves the image while it is zoomed in.'), () => { drawing = !drawing; layout(); });
+  const bar = h('div', {class: 'bigbar'}, bOut, pct, bIn, bFit, bOne, bNew), mapBox = h('i'), map = h('div', {class: 'bigmap facemap', hidden: true, 'aria-label': t('Thumbnail: drag to move the view')}, h('img', {src, alt: '', draggable: false}), mapBox);
+  const el = h('div', {class: 'facestage'}, wrap, note, bar, map);
+  let sel = null, pop = null, drag = null, z = 0, cx = 0.5, cy = 0.5, natural = 0, drawing = false, loading = null; // z = CSS pixels per image pixel, 0 = fit
+  const fingers = new Map();
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-  const fit = () => { // the photo fills the stage, and the layer follows it exactly
-    if (!im.naturalWidth || !el.clientWidth) return;
-    const k = Math.min(el.clientWidth / im.naturalWidth, el.clientHeight / im.naturalHeight, 1.6);
-    wrap.style.width = im.naturalWidth * k + 'px'; wrap.style.height = im.naturalHeight * k + 'px';
+  const one = () => 1 / (devicePixelRatio || 1);
+  const fit = () => Math.min(el.clientWidth / size[0], el.clientHeight / size[1], 1.6 * natural / size[0]);
+  const zoom = () => z || fit(), max = () => Math.max(fit(), 2 * one()), zoomed = () => zoom() > fit() * 1.02;
+  function layout() { // the layer with the boxes follows the photo exactly
+    if (!natural || !el.clientWidth) return;
+    const k = zoom(), W = el.clientWidth, H = el.clientHeight, w = size[0] * k, ht = size[1] * k, u = W / w / 2, v = H / ht / 2, on = zoomed();
+    cx = u >= 0.5 ? 0.5 : clamp(cx, u, 1 - u); cy = v >= 0.5 ? 0.5 : clamp(cy, v, 1 - v);
+    if (!on) drawing = false;
+    Object.assign(wrap.style, {width: w + 'px', height: ht + 'px', left: W / 2 - cx * w + 'px', top: H / 2 - cy * ht + 'px'});
+    el.classList.toggle('pan', on && !drawing);
+    pct.textContent = Math.round(k / one() * 100) + ' %';
+    bOut.disabled = k <= fit() * 1.001; bIn.disabled = k >= max() * 0.999; bFit.className = on ? '' : 'on'; bOne.className = Math.abs(k / one() - 1) < 1e-3 ? 'on' : '';
+    bNew.hidden = !on; bNew.className = drawing ? 'on' : ''; bNew.setAttribute('aria-pressed', String(drawing));
+    map.hidden = !on;
+    if (on) {
+      const m = Math.min(170, W * 0.3) / Math.max(...size);
+      Object.assign(map.style, {width: size[0] * m + 'px', height: size[1] * m + 'px'});
+      pos(mapBox, [Math.max(0, cx - u), Math.max(0, cy - v), Math.min(1, 2 * u), Math.min(1, 2 * v)]);
+    }
+    if (on && !loading && k / one() * size[0] > natural * 1.05) sharpen();
     place();
-  };
-  im.addEventListener('load', fit);
-  const ro = new ResizeObserver(fit); ro.observe(el);
+  }
+  function sharpen() { // full resolution is only fetched when it can be seen
+    const big = loading = new Image();
+    note.textContent = t('Loading full resolution …');
+    big.onload = () => { im.src = full; note.textContent = ''; };
+    big.onerror = () => { note.textContent = t('Full resolution could not be loaded.'); };
+    big.src = full;
+  }
+  /** Zoom so that the point (x, y) in the stage stays put. Without a point: the centre. */
+  function zoomTo(v, x = el.clientWidth / 2, y = el.clientHeight / 2) {
+    if (!natural) return;
+    const old = zoom(), n = clamp(v, fit(), max()), dx = x - el.clientWidth / 2, dy = y - el.clientHeight / 2;
+    cx += dx / size[0] * (1 / old - 1 / n); cy += dy / size[1] * (1 / old - 1 / n);
+    z = n / fit() < 1.01 ? 0 : n;
+    layout();
+  }
+  const spot = e => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  im.addEventListener('load', () => { natural ||= im.naturalWidth; layout(); });
+  const ro = new ResizeObserver(layout); ro.observe(el);
+  el.addEventListener('wheel', e => { e.preventDefault(); if (!map.contains(e.target)) zoomTo(zoom() * Math.exp(-clamp(e.deltaY * (e.deltaMode ? 30 : 1), -120, 120) / 300), ...spot(e)); }, {passive: false});
+  layer.addEventListener('dblclick', e => { if (e.target.closest('.face')) return; if (z) { z = 0; layout(); } else zoomTo(one(), ...spot(e)); });
+  const jump = e => { const r = map.getBoundingClientRect(); cx = (e.clientX - r.left) / r.width; cy = (e.clientY - r.top) / r.height; layout(); };
+  map.addEventListener('pointerdown', e => { e.preventDefault(); map.setPointerCapture(e.pointerId); jump(e); });
+  map.addEventListener('pointermove', e => { if (map.hasPointerCapture(e.pointerId)) jump(e); });
   const boxes = () => get().filter(f => f.rect);
   const close = () => { pop?.remove(); pop = null; };
   const pos = (e, r) => Object.assign(e.style, {left: r[0] * 100 + '%', top: r[1] * 100 + '%', width: r[2] * 100 + '%', height: r[3] * 100 + '%'});
@@ -130,19 +174,38 @@ export function faceStage(src, alt, L, {get, set, date}) {
     const pick = picker(L, {date, onpick: p => assign(id, p), exclude: () => f.person ? [f.person] : [], placeholder: t('Who is it?')});
     pop = h('div', {class: 'facepop', role: 'dialog', 'aria-label': t('Who is it?'), onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); close(); sel = null; draw(); } }}, pick,
       h('div', {class: 'row'}, f.person && h('button', {type: 'button', onclick: () => assign(id, null)}, t('Remove name')), h('button', {type: 'button', onclick: () => removeBox(id)}, t('Remove box'))));
-    document.body.append(pop); place(); pick.focusInput();
+    document.body.append(pop);
+    if (f.rect && zoomed()) { // a face outside the view is brought into it
+      const x = f.rect[0] + f.rect[2] / 2, y = f.rect[1] + f.rect[3] / 2;
+      if (Math.abs(x - cx) * size[0] * zoom() > el.clientWidth * 0.45 || Math.abs(y - cy) * size[1] * zoom() > el.clientHeight * 0.45) { cx = x; cy = y; }
+    }
+    layout(); place(); pick.focusInput();
   }
   const at = e => { const r = layer.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)]; };
   layer.addEventListener('pointerdown', e => {
-    if (e.button || drag) return;
+    if (e.button) return;
     e.preventDefault();
+    fingers.set(e.pointerId, spot(e));
+    if (fingers.size === 2) { drag = null; close(); sel = null; draw(); layer.setPointerCapture(e.pointerId); return; } // two fingers zoom
+    if (drag || fingers.size > 2) return;
     const b = e.target.closest('.face'), f = b && get().find(x => x.id === b.dataset.id);
-    drag = {from: at(e), px: [e.clientX, e.clientY], f, r: f && [...f.rect], grip: e.target.dataset.grip, moved: false, el: b};
+    drag = {from: at(e), px: [e.clientX, e.clientY], f, r: f && [...f.rect], grip: e.target.dataset.grip, moved: false, el: b, pan: !f && zoomed() && !drawing && !e.shiftKey && [cx, cy]};
     layer.setPointerCapture(e.pointerId);
   });
   layer.addEventListener('pointermove', e => {
+    const old = fingers.get(e.pointerId);
+    if (old) fingers.set(e.pointerId, spot(e));
+    if (old && fingers.size === 2) {
+      const o = [...fingers].find(([i]) => i !== e.pointerId)[1], now = spot(e), d = p => Math.hypot(p[0] - o[0], p[1] - o[1]);
+      return zoomTo(zoom() * d(now) / Math.max(1, d(old)), (now[0] + o[0]) / 2, (now[1] + o[1]) / 2);
+    }
     if (!drag) return;
     if (!drag.moved && Math.hypot(e.clientX - drag.px[0], e.clientY - drag.px[1]) < 5) return;
+    if (drag.pan) {
+      drag.moved = true;
+      cx = drag.pan[0] - (e.clientX - drag.px[0]) / size[0] / zoom(); cy = drag.pan[1] - (e.clientY - drag.px[1]) / size[1] / zoom();
+      return layout();
+    }
     if (!drag.moved) { drag.moved = true; close(); }
     const [x, y] = at(e), [a, b] = drag.from;
     if (!drag.f) {
@@ -159,20 +222,25 @@ export function faceStage(src, alt, L, {get, set, date}) {
     pos(drag.el, drag.now);
   });
   const end = e => {
+    fingers.delete(e.pointerId);
     const d = drag; drag = null;
-    if (!d) return;
+    if (!d || d.pan && d.moved) return;
     if (!d.moved) { if (d.f) open(d.f.id); else { close(); sel = null; draw(); } return; }
-    if (e.type === 'pointercancel' || d.now[2] < 0.012 || d.now[3] < 0.012) return draw();
+    if (e.type === 'pointercancel' || Math.min(d.now[2] * layer.clientWidth, d.now[3] * layer.clientHeight) < 8) return draw();
     if (d.f) { change(d.f.id, {rect: d.now}); sel = d.f.id; draw(); }
-    else { const id = newId(); set([...get(), {id, person: null, rect: d.now}]); open(id); }
+    else { const id = newId(); drawing = false; set([...get(), {id, person: null, rect: d.now}]); open(id); }
   };
   layer.addEventListener('pointerup', end); layer.addEventListener('pointercancel', end);
-  const outside = e => { if (pop && !pop.contains(e.target) && !layer.contains(e.target)) { close(); sel = null; draw(); } };
+  const outside = e => { if (pop && !pop.contains(e.target) && !layer.contains(e.target) && !bar.contains(e.target) && !map.contains(e.target)) { close(); sel = null; draw(); } };
   document.addEventListener('pointerdown', outside);
   draw();
   return Object.assign(el, {
     busy: () => !!drag || !!pop, redraw() { if (!drag) { draw(); place(); } },
     openNext() { const f = boxes().find(x => !x.person); if (f) open(f.id); },
+    zoomKey(k) {
+      if (k === '+') zoomTo(zoom() * 1.5); else if (k === '-') zoomTo(zoom() / 1.5); else if (k === '1') zoomTo(one()); else if (k === '0' || k === 'Escape' && z) { z = 0; layout(); } else return false;
+      return true;
+    },
     removeSelected() { if (sel) removeBox(sel); },
     destroy() { close(); ro.disconnect(); document.removeEventListener('pointerdown', outside); },
   });

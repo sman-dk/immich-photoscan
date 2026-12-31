@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS photos_scan ON photos(scan_id);
 CREATE INDEX IF NOT EXISTS photos_date ON photos(date_base);
 """
-JSON_COLS = {"faces", "value", "box", "adj", "people", "tags", "defaults", "immich_state", "dup_ok"}
+JSON_COLS = {"faces", "value", "box", "adj", "people", "tags", "defaults", "immich_state", "dup_ok", "skipped"}
 
 
 def now():
@@ -74,6 +74,8 @@ def init():
             c.executemany("INSERT INTO settings(id, value) VALUES(?, ?)", [("lang", json.dumps(first)), ("meta_lang", json.dumps(first))])
         if "faces" not in [r["name"] for r in c.execute("PRAGMA table_info(photos)")]:
             _people_from_names(c)
+        if "skipped" not in [r["name"] for r in c.execute("PRAGMA table_info(photos)")]:
+            c.execute("ALTER TABLE photos ADD COLUMN skipped TEXT NOT NULL DEFAULT '[]'")  # fields deliberately marked as unknown
 
 
 def _people_from_names(c):

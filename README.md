@@ -19,6 +19,7 @@
 - **Places with your own names**, such as "Grandma's house", picked on a map once and reused with one click.
 - **Recent choices as buttons.** The last dates, places and people are always one click away, because photos from the same album belong together.
 - **Batches.** Photos from one album can share date, place, people, tags and Immich album, so only the differences have to be added.
+- **Nothing is forgotten.** You decide which fields have to be filled in, and whether "unknown" is an accepted answer.
 - **Everything is saved as you go**, and *Approve and next* moves on to the next photo.
 - **Five languages:** English, Danish, German, French and Spanish.
 
@@ -153,7 +154,7 @@ PHOTOSCAN_DEMO=1 .venv/bin/python -m immich_photoscan   # http://127.0.0.1:8090
 
 **Translations** are in `immich_photoscan/static/locales`, with the English text as the key. To add a language, copy one of the files, translate the values, and add the language in `i18n.py` and in the two language fields of `Settings` in `app.py`. A test checks that nothing is missing. The first translations have not been checked by native speakers, so corrections are welcome.
 
-**Releases:** change the version in `immich_photoscan/__init__.py`, and push a tag with the same number, such as `v18`. GitHub then builds the installer and attaches it to a new release. `bash packaging/build.sh` builds it locally.
+**Releases:** change the version in `immich_photoscan/__init__.py`, and push a tag with the same number, such as `v20`. GitHub then builds the installer and attaches it to a new release, shown under *Releases* on the front page of the repository. It is not a folder in the source. `bash packaging/build.sh` builds it locally.
 
 ## License
 

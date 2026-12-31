@@ -2,6 +2,8 @@ import {h, api, guard, toast, img, store, t} from './lib.js';
 import {metaForm} from './form.js';
 import {faceStage, peopleNote} from './faces.js';
 
+const FIELD = {date: t('Date'), place: t('Place'), people: t('People'), description: t('Description')};
+
 export async function reviewPage(root, app) {
   let all = [], list = [], cur = null, form = null, view = null, pending = 0, note = null, filter = store.get('filter', 'todo'), alive = true, saving = Promise.resolve();
   const stage = h('div', {class: 'stage'}), strip = h('div', {class: 'strip', 'aria-label': t('Photos')}), panel = h('aside', {class: 'side right stack', 'aria-label': t('Details')});
@@ -30,6 +32,7 @@ export async function reviewPage(root, app) {
   const approve = guard(async () => {
     if (!cur) return;
     await flush();
+    if (!cur.approved && cur.missing.length) { form.point(cur.missing); return toast(t('Still missing: {list}.', {list: cur.missing.map(k => FIELD[k]).join(', ')})); }
     const id = cur.id, i = list.findIndex(p => p.id === id);
     merge(await api('PATCH', '/photos/' + id, {approved: true}));
     const next = list.slice(i + 1).find(p => !p.approved) || list.find(p => !p.approved);
@@ -44,8 +47,10 @@ export async function reviewPage(root, app) {
     all = all.filter(x => x.id !== p.id); cur = null; apply(); show(list[Math.min(i, list.length - 1)]);
     toast(p.immich_url ? t('Photo deleted here. It is still in Immich.') : t('Photo deleted.'), t('Undo'), guard(async () => { await api('POST', `/photos/${p.id}/restore`); all = await api('GET', '/photos'); show(all.find(x => x.id === p.id)); apply(); drawStrip(); }));
   });
-  const top = h('div', {class: 'stack tight'});
+  const top = h('div', {class: 'stack tight'}), ok = h('button', {class: 'primary', onclick: () => approve(), title: 'Ctrl + Enter'});
   function drawTop() {
+    ok.textContent = cur.approved ? t('Next') : t('Approve and next');
+    form?.querySelectorAll('.lacks').forEach(f => cur.missing.includes(f.dataset.field) || f.classList.remove('lacks'));
     top.replaceChildren(...[
       cur.dups.length && h('div', {class: 'note warn stack tight'}, h('strong', {}, t('Looks like a photo you already have')), h('div', {class: 'pthumbs'}, cur.dups.slice(0, 3).map(i => { const d = all.find(x => x.id === i); return d && h('button', {'aria-label': t('Show photo {n}', {n: i}), onclick: guard(async () => { await flush(); show(d); })}, h('img', {src: img(d), alt: ''})); })),
         h('div', {class: 'row'}, h('button', {onclick: remove}, t('Delete this one')), h('button', {onclick: guard(async () => { await api('POST', `/photos/${cur.id}/not-duplicate`, {ids: cur.dups}); cur.dups = []; drawTop(); })}, t('Keep both')))),
@@ -54,7 +59,7 @@ export async function reviewPage(root, app) {
   }
   function drawStage() {
     view?.destroy();
-    view = cur ? faceStage(img(cur, 1600), cur.full_description || t('Photo'), app.lists, {get: () => cur?.faces || [], set: setFaces, date: () => cur?.date}) : null;
+    view = cur ? faceStage(img(cur, 1600), cur.full_description || t('Photo'), app.lists, {get: () => cur?.faces || [], set: setFaces, date: () => cur?.date, size: (cur.quarter % 2 ? [cur.box.h, cur.box.w] : [cur.box.w, cur.box.h]).map(x => Math.max(1, Math.round(x))), full: `/api/photos/${cur.id}/image?full=1&v=${cur.key}`}) : null;
     stage.replaceChildren(view || h('div', {class: 'empty'}, h('h2', {}, all.length ? t('Nothing left to review here') : t('No photos yet')), h('p', {}, all.length ? t('Choose All photos to edit them, or go to Upload.') : t('Prepare a scan on the Scan page and send it to review.'))));
   }
   function drawStrip() {
@@ -70,11 +75,11 @@ export async function reviewPage(root, app) {
     panel.hidden = !cur;
     if (!cur) { form = null; return panel.replaceChildren(); }
     drawTop();
-    form = metaForm(cur, app.lists, save, app.reload, {people});
+    form = metaForm(cur, app.lists, save, app.reload, {people, rules: app.lists.required});
     panel.scrollTop = 0;
-    panel.replaceChildren(top, note || '', form, h('button', {class: 'primary', onclick: approve, title: 'Ctrl + Enter'}, cur.approved ? t('Next') : t('Approve and next')), h('div', {class: 'row'}, h('a', {class: 'btn', href: `/api/photos/${cur.id}/file`}, t('Get file')), h('button', {onclick: remove}, t('Delete photo')),
+    panel.replaceChildren(top, note || '', form, ok, h('div', {class: 'row'}, h('a', {class: 'btn', href: `/api/photos/${cur.id}/file`}, t('Get file')), h('button', {onclick: remove}, t('Delete photo')),
         h('button', {title: t('Send the whole scan back so crop and colours can be edited'), onclick: guard(async () => { await flush(); const id = cur.scan_id; await api('POST', `/scans/${id}/ready`, {ready: false}); store.set('open', id); location.hash = '#scan'; })}, t('Edit crop'))),
-      h('p', {class: 'dim small'}, t('Shortcuts: Ctrl+Enter approves, ← → changes photo, R rotates, P names the next face.')));
+      h('p', {class: 'dim small'}, t('Shortcuts: Ctrl+Enter approves, ← → changes photo, R rotates, P names the next face, + and − zoom.')));
   }
   const keys = e => {
     if (document.querySelector('dialog')) return;
@@ -82,6 +87,7 @@ export async function reviewPage(root, app) {
     if (e.target.closest('input,textarea,select') || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1); else if (e.key.toLowerCase() === 'r') turn(e.shiftKey ? -1 : 1);
     else if (e.key.toLowerCase() === 'p') { e.preventDefault(); view?.openNext(); } else if (e.key === 'Delete' || e.key === 'Backspace') view?.removeSelected();
+    else if (view?.zoomKey(e.key)) e.preventDefault();
   };
   document.addEventListener('keydown', keys);
   drawPick();

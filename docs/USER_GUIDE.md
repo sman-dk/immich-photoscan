@@ -17,7 +17,7 @@ Two people can work at the same time: one scans while the other reviews. Open th
 
 ![The Scan page with three photos found on one scan](scan.jpg)
 
-1. Choose the **scanner** and the **resolution**. 600 DPI is a good choice for ordinary prints.
+1. Choose the **scanner** and the **resolution**. Both are remembered until you choose something else. 600 DPI is a good choice for ordinary prints.
 2. Put one or more photos on the glass, about 1 cm apart. They do not have to be straight.
 3. Press **Scan**. Each photo gets a numbered frame.
 
@@ -100,6 +100,18 @@ Faces are marked with a dashed box.
 | A box is not a face, or is someone you do not know | Leave it, or choose **Remove box** |
 | Someone is there but cannot be seen clearly | Add the name under **People**, where it says **Add without a box** |
 
+### Look closer
+
+Turn the mouse wheel over the photo, pinch on a touch screen, or use the buttons at the bottom left. **1:1** shows every detail of the scan, and **Fit** shows the whole photo again. Double-clicking switches between the two.
+
+While the photo is zoomed in, dragging moves it. You can still click a face to name it. To add a box around a face that was not found, press **Mark a face** first, or hold down Shift.
+
+### Fields marked "Required"
+
+The person in charge can decide that some fields have to be filled in. *Approve and next* then points out what is missing.
+
+Do you not know the answer? If there is a button such as **Unknown place**, press it. That counts as an answer, so you can move on, and it shows that the field was not just forgotten.
+
 ### Tags and album
 
 **Tags** are optional keywords, such as *Holiday*. A slash makes a sub-tag: *Holiday/Italy*. **Album in Immich** puts the photo in that album.
@@ -114,6 +126,8 @@ Press **Approve and next**. Reviewed photos get a green tick and can still be ed
 | ← → | Previous or next photo |
 | R | Rotate |
 | P | Name the next face |
+| + and − | Zoom in and out |
+| 1 and 0 | 1:1, and the whole photo |
 
 Is the crop wrong? **Edit crop** sends the whole scan back to the Scan page. What you have written is kept.
 
@@ -137,6 +151,12 @@ If a photo **looks like one you already have**, both are shown. Choose **Delete 
 
 If you change the crop or colours of an uploaded photo, a new version replaces it, and the old one goes to Immich's trash. Albums and favourites are kept.
 
+### Delete photos
+
+Tick the photos and press **Delete selected**. They are deleted here only: photos that are already in Immich stay there. **Undo** is shown for a few seconds.
+
+The original scan is kept, so the photo can be cropped again. To remove that too, choose the scan on the Scan page and press **Delete scan**. That cannot be undone, but it does not touch Immich either.
+
 **Compare with Immich** checks whether uploaded photos and their tags are still there.
 
 ## 4. Settings
@@ -144,6 +164,12 @@ If you change the crop or colours of an uploaded photo, a new version replaces i
 ![The Settings page](settings.jpg)
 
 - **Language of the app**, and **language of dates and tags in Immich**. The second decides whether Immich shows "July 1984" or "Juli 1984". Changing it marks uploaded photos as changed until you upload them again.
+- **Required information:** what has to be filled in before a photo can be approved. Choose for date, place, people and description:
+  - *Optional*
+  - *Required*
+  - *Required, or unknown*, which adds a button such as **Unknown place**. Pressing it is only noted here and nothing about the place is sent to Immich.
+
+  From the start, only the date is required, and it may be unknown. Photos already approved stay approved, but if something required is removed from one of them, it has to be approved again.
 - **Default colours for new scans.**
 - **Empty corners:** white or black.
 - **Direction of the scanner:** turn on *Turn 180°* if your scans are upside down.

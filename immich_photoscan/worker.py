@@ -17,7 +17,7 @@ log = logging.getLogger("immich-photoscan")
 job = {"active": False, "scan_id": None, "progress": 0}
 _cancel = threading.Event()
 _process, _upload = queue.Queue(), queue.Queue()
-META_COLS = ("date_prec", "y", "m", "d", "circa", "date_base", "description", "place_id", "faces", "tags", "album")
+META_COLS = ("date_prec", "y", "m", "d", "circa", "date_base", "description", "place_id", "faces", "tags", "album", "skipped")
 
 
 def start_scan(device, dpi, source, stack_id, passes=1):
@@ -254,7 +254,7 @@ def _heal_tags():
 
 def _tidy_cache():
     """Full-resolution images for the large preview can always be made again."""
-    for f in config.CACHE.glob("base-*.jpg"):
+    for f in (*config.CACHE.glob("base-*.jpg"), *config.CACHE.glob("foto-*-full-*.jpg")):
         if time.time() - f.stat().st_mtime > 14 * 86400:
             f.unlink(missing_ok=True)
 

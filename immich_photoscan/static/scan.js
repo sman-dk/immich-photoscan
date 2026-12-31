@@ -42,7 +42,10 @@ export async function scanPage(root, app) {
     try { devices = await api('GET', '/scanners' + (refresh ? '?refresh=true' : '')); } catch (e) { devices = []; toast(e.message); }
     device.replaceChildren(...(devices.length ? devices.map(d => h('option', {value: d.id}, d.name)) : [h('option', {value: ''}, t('No scanner found'))]));
     device.disabled = !devices.length;
-    await loadOptions(); // the first scanner is selected by default
+    // The one last chosen here, otherwise the one last used. If it is turned off, the choice is still remembered.
+    const want = store.get('scanner', null), d = devices.find(x => x.id === want?.id) || devices.find(x => x.key === want?.key) || devices.find(x => x.used);
+    if (d) device.value = d.id;
+    await loadOptions();
   };
   const loadOptions = async src => {
     opts = null; go.disabled = true;
@@ -57,7 +60,7 @@ export async function scanPage(root, app) {
   };
   const feeder = () => /feeder|adf|duplex/i.test(source.value);
   passes.onchange = () => store.set('passes', +passes.value);
-  device.onchange = () => loadOptions(); source.onchange = () => { passF.hidden = feeder(); loadOptions(source.value); }; dpi.onchange = () => store.set('dpi', +dpi.value);
+  device.onchange = () => { const d = devices.find(x => x.id === device.value); if (d) store.set('scanner', {id: d.id, key: d.key}); loadOptions(); }; source.onchange = () => { passF.hidden = feeder(); loadOptions(source.value); }; dpi.onchange = () => store.set('dpi', +dpi.value);
   const drawStacks = () => {
     const cur = store.get('stack', null);
     stack.replaceChildren(h('option', {value: ''}, t('No batch')), ...app.lists.stacks.map(x => h('option', {value: x.id, selected: x.id === cur}, x.name)));
@@ -140,8 +143,12 @@ export async function scanPage(root, app) {
     if (ready) toast(next ? t('Sent to review. Here is the next one.') : t('Sent to review.'), t('Undo'), guard(async () => { await api('POST', `/scans/${id}/ready`, {ready: false}); sel = []; scans = await api('GET', '/scans'); await load(id); app.poll(); }));
     app.poll();
   });
+  const delScan = () => h('button', {onclick: guard(async () => {
+    const s = scan, text = s.ready || s.photos.some(p => p.approved || p.immich_url) ? t('The original and all photos on it are deleted here for good, including the reviewed ones. Photos that are already in Immich stay there.') : t('The original and all frames on it are deleted for good.');
+    if (await ask(t('Delete the scan?'), text, t('Delete for good'))) { await api('DELETE', '/scans/' + s.id); scan = null; sel = []; await loadScans(true); app.poll(); }
+  })}, t('Delete scan'));
   function drawTools() {
-    if (scan.ready) return tools.replaceChildren(h('span', {class: 'dim'}, t('✓ Sent to review. Crop and colours are locked.')), h('span', {style: 'flex:1'}), h('button', {onclick: () => setReady(false)}, t('Back to preparation')));
+    if (scan.ready) return tools.replaceChildren(h('span', {class: 'dim'}, t('✓ Sent to review. Crop and colours are locked.')), h('span', {style: 'flex:1'}), delScan(), h('button', {onclick: () => setReady(false)}, t('Back to preparation')));
     const one = sel.length === 1, id = sel[0];
     const hist = history.get(scan.id);
     tools.replaceChildren(...[
@@ -151,7 +158,7 @@ export async function scanPage(root, app) {
       act(t('Split vertically'), () => api('POST', `/photos/${id}/split`, {axis: 'x'}), {disabled: !one}), act(t('Split horizontally'), () => api('POST', `/photos/${id}/split`, {axis: 'y'}), {disabled: !one}),
       act(t('Merge'), () => api('POST', '/photos/merge', {ids: sel}), {disabled: sel.length < 2, title: t('Select several frames with Ctrl or Shift')}),
       act(t('Find photos again'), async () => { if (await ask(t('Find photos again?'), t('All frames on the scan are replaced, and the new ones do not include what you have written. This can be undone.'), t('Find again'))) { sel = []; await api('POST', `/scans/${scan.id}/redetect`); } }),
-      h('button', {onclick: guard(async () => { if (await ask(t('Delete the scan?'), t('The original and all frames on it are deleted for good.'), t('Delete for good'))) { await api('DELETE', '/scans/' + scan.id); scan = null; await loadScans(true); } })}, t('Delete scan')),
+      delScan(),
       h('span', {style: 'flex:1'}), h('button', {class: 'primary', disabled: !scan.photos.length, onclick: () => setReady(true)}, t('Send to review →'))]);
   }
   const refit = guard(async (p, what, done) => {

@@ -4,3 +4,4 @@ data/
 __pycache__/
 .pytest_cache/
 immich-photoscan-installer.sh
+immich-photoscan-repo.zip

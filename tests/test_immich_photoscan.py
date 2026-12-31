@@ -1048,3 +1048,95 @@ def test_old_setting_names_still_work():
     code = "from immich_photoscan import config as c; print(c.PORT, c.PASSWORD, c.JPEG_QUALITY)"
     env = {k: v for k, v in os.environ.items() if "PHOTOSCAN" not in k} | dict(FOTOSCAN_PORT="8123", FOTOSCAN_PASSWORD="old", PHOTOSCAN_PASSWORD="new", PHOTOSCAN_JPEG_QUALITY="")
     assert subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.split() == ["8123", "new", "95"]
+
+
+def test_deleting_never_touches_immich(c, immich):
+    s = scan(c)
+    ids = [p["id"] for p in s["photos"]]
+    ready(c, s)
+    assert upload(c, ids[0])[ids[0]]["status"] == "uploaded"
+    assert len(immich["assets"]) == 1
+    before = json.dumps(immich["assets"], default=str)
+    raw = imaging.raw_path(s["id"])
+    seen = len(immich["log"])
+
+    assert c.post("/api/photos/delete", json={"ids": ids[:2]}).status_code == 200
+    left = {p["id"] for p in c.get("/api/photos").json()}
+    assert not left & set(ids[:2]) and ids[2] in left and raw.exists()
+    assert c.post("/api/photos/restore", json={"ids": ids[:2]}).status_code == 200
+    assert get_photo(c, ids[0])["status"] == "uploaded"
+    assert c.post("/api/photos/delete", json={"ids": [ids[0], 999999]}).status_code == 404  # all or none
+    assert get_photo(c, ids[0])
+
+    db.update("photos", ids[1], upload_state="queued-by-test")
+    assert c.delete(f"/api/scans/{s['id']}").status_code == 400
+    assert c.post("/api/photos/delete", json={"ids": ids}).status_code == 400
+    db.update("photos", ids[1], upload_state=None)
+    assert c.delete(f"/api/scans/{s['id']}").status_code == 200
+    assert not raw.exists() and not {p["id"] for p in c.get("/api/photos").json()} & set(ids)
+    assert json.dumps(immich["assets"], default=str) == before
+    assert not [x for x in immich["log"][seen:] if "DELETE" in str(x)]
+
+
+def test_last_used_scanner_is_marked(c):
+    scan(c)
+    ds = c.get("/api/scanners").json()
+    assert [d["used"] for d in ds if d["id"].startswith("demo")] == [True] and all(d["key"] for d in ds)
+
+
+def test_full_resolution_photo(c):
+    s = scan(c)
+    p = s["photos"][0]
+    r = c.get(f"/api/photos/{p['id']}/image?full=1")
+    im = cv2.imdecode(np.frombuffer(r.content, np.uint8), 1)
+    assert r.status_code == 200 and abs(im.shape[1] - p["box"]["w"]) <= 1 and abs(im.shape[0] - p["box"]["h"]) <= 1
+    first = list(config.CACHE.glob(f"foto-{p['id']:06d}-full-*"))
+    patch(c, p["id"], quarter=1)
+    im = cv2.imdecode(np.frombuffer(c.get(f"/api/photos/{p['id']}/image?full=1").content, np.uint8), 1)
+    assert abs(im.shape[0] - p["box"]["w"]) <= 1
+    now = list(config.CACHE.glob(f"foto-{p['id']:06d}-full-*"))
+    assert len(first) == len(now) == 1 and first != now
+
+
+def test_required_fields(c, immich):
+    s = scan(c)
+    i = s["photos"][0]["id"]
+    ready(c, s)
+    put = lambda **kw: c.put("/api/settings", json={"required": kw})
+    approve = lambda: c.patch(f"/api/photos/{i}", json={"approved": True})
+    try:
+        assert c.get("/api/lists").json()["required"] == dict(date="unknown", place="", people="", description="")
+        assert approve().status_code == 400 and get_photo(c, i)["missing"] == ["date"]  # as before v21
+        patch(c, i, date=dict(prec="unknown"))
+        assert put(date="yes", place="unknown", people="yes", description="unknown").status_code == 200
+        assert get_photo(c, i)["missing"] == ["date", "place", "people", "description"]
+        assert "Sted" in approve().json()["detail"]
+        # Unknown is only accepted where it is allowed
+        p = patch(c, i, date=dict(prec="year", y=1980), skipped=["place", "people", "description"])
+        assert p["missing"] == ["people"] and p["skipped"] == ["description", "people", "place"]
+        bo = new_person(c, "Bo Required")
+        p = patch(c, i, faces=[dict(person=bo)])
+        assert p["missing"] == [] and p["skipped"] == ["description", "place"]
+        assert approve().json()["approved"]
+        assert upload(c, i)[i]["status"] == "uploaded"
+        # Unknown is never sent anywhere, and filling in the field removes the mark
+        assert "ukendt" not in json.dumps(immich["assets"], default=str).lower()
+        place = c.post("/api/places", json=dict(label=f"Required place {time.time()}", lat=56, lon=9)).json()["id"]
+        p = patch(c, i, place_id=place)
+        assert p["skipped"] == ["description"] and p["approved"]
+        # Removing something required means it has to be approved again; other edits do not
+        assert patch(c, i, tags=["x"])["approved"]
+        p = patch(c, i, place_id=None)
+        assert p["missing"] == ["place"] and not p["approved"]
+        assert put(place="maybe").status_code == 422
+        # Stricter rules do not undo earlier approvals
+        patch(c, i, skipped=["place", "description"], approved=True)
+        put(description="yes")
+        assert get_photo(c, i)["approved"] and patch(c, i, tags=[])["approved"]
+        # Everything optional: can be approved empty
+        put(date="", place="", people="", description="")
+        j = s["photos"][1]["id"]
+        assert c.patch(f"/api/photos/{j}", json={"approved": True}).status_code == 200
+        assert upload(c, j)[j]["status"] == "uploaded"
+    finally:
+        put(date="unknown", place="", people="", description="")
