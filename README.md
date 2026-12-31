@@ -34,10 +34,6 @@
 
 ![The same photo as scanned, and with the Auto slider at 75](docs/before-after.jpg)
 
-### Is this the right tool for you?
-
-Other projects also scan several photos at once and send them to Immich. [immich-scanner](https://github.com/zhitko/immich-scanner) is a good choice if you mainly want to restore photos: it has scratch repair, noise removal and AI enlargement, and runs in Docker. Choose immich-photoscan if the most important thing is to get names, places and dates added while someone still remembers them.
-
 ## Requirements
 
 - Debian or Ubuntu with systemd and Python 3.10 or newer. It is developed and tested on Ubuntu. Debian uses the same packages, and other distributions are not supported by the installer.
