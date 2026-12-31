@@ -114,8 +114,6 @@ Back up `raw/` and `fotoscan.db`.
 | `PHOTOSCAN_DEMO` | `1` adds a simulated scanner |
 | `NOMINATIM_URL` | Address of your own Nominatim server, or `off` for no place search |
 
-Names that start with `FOTOSCAN_`, used before version 18, still work.
-
 The place search uses OpenStreetMap's public server, whose [limits](https://operations.osmfoundation.org/policies/nominatim/) are shared by everyone who uses this app. Answers are therefore cached. Set `NOMINATIM_URL` if you run your own server.
 
 ## Troubleshooting
