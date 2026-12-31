@@ -1,0 +1,19 @@
+# Push a tag such as v18, and the installer is built and attached to a new release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version in the code
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^__version__ = "\(.*\)"/\1/p' immich_photoscan/__init__.py)"
+      - run: bash packaging/build.sh immich-photoscan-installer.sh
+      - run: sha256sum immich-photoscan-installer.sh > immich-photoscan-installer.sh.sha256
+      - run: gh release create "$GITHUB_REF_NAME" immich-photoscan-installer.sh immich-photoscan-installer.sh.sha256 --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

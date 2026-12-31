@@ -1,0 +1,11 @@
+<!doctype html><html lang="{{LANG}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/static/icon.svg"><link rel="apple-touch-icon" href="/static/icon-180.png"><title>{{Log in}} – immich-photoscan</title><link rel="stylesheet" href="/static/app.css"></head>
+<body class="login"><form id="f"><h1>immich-photoscan</h1><label class="fld"><span>{{Password}}</span>
+<input type="password" name="p" autocomplete="current-password" required autofocus></label>
+<p class="err" role="alert" data-wrong="{{Wrong password.}}" data-down="{{The server is not responding.}}"></p><button class="primary">{{Log in}}</button></form>
+<script>
+const f=document.getElementById('f');
+f.onsubmit=async e=>{e.preventDefault();
+ const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:f.p.value})}).catch(()=>null);
+ if(r&&r.ok)location='/';else {const e=f.querySelector('.err');e.textContent=r&&r.status===401?e.dataset.wrong:e.dataset.down;};};
+</script></body></html>
