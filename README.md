@@ -38,7 +38,7 @@
 ## Requirements
 
 - Debian or Ubuntu with systemd and Python 3.10 or newer. It is developed and tested on Ubuntu. Debian uses the same packages, and other distributions are not supported by the installer.
-- A scanner that works with [SANE](http://www.sane-project.org/sane-supported-devices.html). `scanimage -L` must list it. Used so far with a Fujitsu fi-6230Z and a Canon CanoScan 8000F.
+- A scanner that works with [SANE](http://www.sane-project.org/sane-supported-devices.html). `scanimage -L` must list it. Used so far with a Fujitsu fi-6230Z and a Canon CanoScan 9000F.
 - An Immich server. Tested with version 4.0.1. You can scan and edit without one.
 
 ## Install or update
