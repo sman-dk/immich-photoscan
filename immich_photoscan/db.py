@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS settings(id TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS photos_scan ON photos(scan_id);
 CREATE INDEX IF NOT EXISTS photos_date ON photos(date_base);
 """
-JSON_COLS = {"faces", "value", "box", "adj", "people", "tags", "defaults", "immich_state", "dup_ok", "skipped"}
+JSON_COLS = {"faces", "value", "box", "adj", "people", "tags", "defaults", "immich_state", "dup_ok", "skipped", "area"}
 
 
 def now():
@@ -61,6 +61,9 @@ def init():
     with conn() as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        if "area" not in [r["name"] for r in c.execute("PRAGMA table_info(scans)")]:
+            c.execute("ALTER TABLE scans ADD COLUMN area TEXT")  # a preview whose frames will be scanned one by one
+            c.execute("ALTER TABLE scans ADD COLUMN dust INTEGER NOT NULL DEFAULT 0")  # 1 = there is an infrared map of the dust
         if "flip" not in [r["name"] for r in c.execute("PRAGMA table_info(scans)")]:
             c.execute("ALTER TABLE scans ADD COLUMN flip INTEGER NOT NULL DEFAULT 0")  # 1 = still has to be turned
         if "ready" not in [r["name"] for r in c.execute("PRAGMA table_info(scans)")]:

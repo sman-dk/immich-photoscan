@@ -54,6 +54,21 @@ Start with **Auto**. It removes fading and colour casts. 50 to 80 is often best,
 
 The original scan is never changed.
 
+### Slides and film
+
+If your scanner has a light in the lid, choose **Slides and film** under **Source**. Take the white sheet out of the lid and use the film holder.
+
+1. Press **Preview**. The slides are found and get a frame each. Move the frames, turn the photos and adjust the colours now if you like.
+2. Choose the resolution at the top. The list shows how much disk space the frames will take up.
+3. Press **Scan frames**. Only the frames are scanned in high resolution, and the photos go straight to review.
+
+- **Resolution:** flatbed scanners rarely show as much detail as the number promises. *4800 DPI, saved as 2400* keeps nearly everything a typical flatbed can see, in a quarter of the space.
+- **Remove dust** uses an extra pass with infrared light, if the scanner has it. It works with most colour slides, but not with Kodachrome and black-and-white film. The original keeps its dust, so you can turn it off again: take the scan back to preparation, and clear **Remove dust**.
+- **Brighten the film** is for scanners that deliver film very dark. Turn it off before the preview if your slides become too light.
+- Negatives can be scanned, but are not turned into positives.
+
+Photos on the glass work the same way above 1200 DPI: first a preview, then only the frames.
+
 ### Batches
 
 ![A batch with date, place and tags that new scans will get](batch.jpg)
@@ -149,6 +164,8 @@ If a photo **looks like one you already have**, both are shown. Choose **Delete 
 | Deleted in Immich | You have deleted it there |
 | Failed | The reason is shown on the photo. Try again |
 
+**Edit details** on a photo opens it on the Review page, also after it has been reviewed or uploaded. The browser's back button returns to Upload.
+
 If you change the crop or colours of an uploaded photo, a new version replaces it, and the old one goes to Immich's trash. Albums and favourites are kept.
 
 ### Delete photos
@@ -175,7 +192,7 @@ The original scan is kept, so the photo can be cropped again. To remove that too
 - **Direction of the scanner:** turn on *Turn 180°* if your scans are upside down.
 - **The scanner's own processing**, if your scanner has it.
 - **Default tags for upload.**
-- **People:** if someone you created here has the same name as a person in Immich, you choose here whether they are the same.
+- **People:** people created here who are not in Immich yet can be renamed or deleted under *Only created here*. Once they are in Immich, change the name there and press *Fetch people again*. If someone you created here has the same name as a person in Immich, you choose here whether they are the same.
 
 ## Good advice
 

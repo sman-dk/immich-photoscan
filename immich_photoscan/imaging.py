@@ -465,6 +465,7 @@ def auto_levels(img, mask=None):
 def adjust(img, adj, mask=None):
     """If this calculation changes, recolor() in static/big.js must follow."""
     a = {**ADJ, **(adj or {})}
+    a.pop("dust", None)
     if not any(a.values()):
         return img
     levels = 65536 if img.dtype == np.uint16 else 256
@@ -793,6 +794,8 @@ def render_key(p):
     adj = {**ADJ, **p["adj"]}
     if not adj["shadows"]:
         del adj["shadows"]  # added in v5; without this every uploaded photo would look changed
+    if not adj.get("dust"):
+        adj.pop("dust", None)  # added in v23
     raw = json.dumps([box, p["quarter"] % 4, adj, config.JPEG_QUALITY], sort_keys=True)
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
@@ -836,15 +839,31 @@ def _render(p, img, scale, W, H, paint):
     return _paint(out, mask, fill_color()) if outline and paint else out
 
 
-def render_preview(p, scan_width, paint=True):
+@lru_cache(3)
+def _dustless(path, mtime, dust):
+    return film.clean(_preview(path, mtime), cv2.imread(dust, cv2.IMREAD_GRAYSCALE))
+
+
+def dusty(p):
+    return bool(p["adj"].get("dust")) and film.dust_path(p["scan_id"]).exists()
+
+
+def photo_preview(p):
+    """The preview of the whole scan, without dust if that is chosen for the photo."""
     prev = load_preview(p["scan_id"])
+    f = preview_path(p["scan_id"])
+    return _dustless(str(f), f.stat().st_mtime_ns, str(film.dust_path(p["scan_id"]))) if dusty(p) else prev
+
+
+def render_preview(p, scan_width, paint=True):
+    prev = photo_preview(p)
     f = prev.shape[1] / scan_width
     return _render(p, prev, f, scan_width, prev.shape[0] / f, paint)
 
 
 def preview_levels(p, W):
     """The levels for Auto, measured the same way as in render_preview."""
-    prev = load_preview(p["scan_id"])
+    prev = photo_preview(p)
     f = prev.shape[1] / W
     img, outline = extract(prev, p["box"], p["quarter"], f), page_outline(p, W, prev.shape[0] / f)
     return auto_levels(img, _photo_mask(img.shape, outline) if outline else None)
@@ -852,6 +871,8 @@ def preview_levels(p, W):
 
 def render_full(p, paint=True):
     raw = read(raw_path(p["scan_id"]), deep=True)
+    if dusty(p):
+        raw = film.clean(raw, cv2.imread(str(film.dust_path(p["scan_id"])), cv2.IMREAD_GRAYSCALE))
     img = _render(p, raw, 1.0, raw.shape[1], raw.shape[0], paint)
     return cv2.convertScaleAbs(img, alpha=255 / 65535) if img.dtype == np.uint16 else img
 
@@ -903,3 +924,6 @@ def merge(files, out, dpi):
 
 def tiff_args(dpi):
     return [cv2.IMWRITE_TIFF_COMPRESSION, 5, cv2.IMWRITE_TIFF_PREDICTOR, 2, cv2.IMWRITE_TIFF_RESUNIT, 2, cv2.IMWRITE_TIFF_XDPI, dpi, cv2.IMWRITE_TIFF_YDPI, dpi]
+
+
+from . import film  # noqa: E402  (film uses this module)

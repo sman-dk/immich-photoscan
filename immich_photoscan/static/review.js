@@ -92,7 +92,12 @@ export async function reviewPage(root, app) {
   document.addEventListener('keydown', keys);
   drawPick();
   all = await api('GET', '/photos');
-  if (alive) { apply(); show(list[0]); }
+  const want = all.find(p => p.id === store.get('show', null)); store.set('show', null); // opened from the Upload page
+  if (alive) {
+    apply();
+    if (want && !list.includes(want)) { filter = 'all'; store.set('filter', filter); drawPick(); apply(); }
+    show(want || list[0]);
+  }
   peopleNote().then(n => { note = n; if (alive && n && cur) panel.insertBefore(n, form); });
   return {
     async refresh(changed) {

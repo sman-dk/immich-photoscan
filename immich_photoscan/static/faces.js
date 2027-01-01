@@ -1,5 +1,5 @@
 // People: the picker, the field in the form and the boxes on top of the photo.
-import {h, api, guard, toast, t, LANG} from './lib.js';
+import {h, api, guard, toast, modal, ask, t, LANG} from './lib.js';
 
 const newId = () => 'c' + Math.random().toString(36).slice(2, 10);
 const fold = s => s.toLocaleLowerCase(LANG).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -269,9 +269,29 @@ export function peopleSettings(app) {
         return h('div', {class: 'note stack tight'}, h('strong', {}, u.name), h('p', {class: 'small dim'}, u.lost ? t('The person no longer exists in Immich. Have they been merged with someone else?') : t('Is this the same person as in Immich?')),
           h('div', {class: 'row'}, face, h('div', {class: 'grow'}, sel), h('button', {class: 'primary', onclick: guard(async () => { await api('POST', `/people/${u.id}/link`, {target: +sel.value || null}); await load(); app.poll(); })}, t('Save'))));
       }),
+      s.local.length && h('div', {class: 'stack tight'}, h('h3', {}, t('Only created here')), h('p', {class: 'dim small'}, t('These people are not in Immich yet, so they can be corrected or deleted here. Afterwards, change the name in Immich and fetch people again.')),
+        ...s.local.map(p => h('div', {class: 'row local'}, h('span', {class: 'grow'}, p.name, ' ', h('span', {class: 'dim small'}, p.photos === 1 ? t('on 1 photo') : t('on {n} photos', {n: p.photos}))), h('button', {onclick: () => rename(p)}, t('Edit name')), h('button', {onclick: guard(async () => {
+          if (!await ask(t('Delete {name}?', p), p.photos ? t('The name is removed from the photos. Boxes around faces are kept.') : t('The person is not on any photos.'), t('Delete'))) return;
+          await api('DELETE', '/people/' + p.id); toast(t('{name} has been deleted.', p)); await load(); app.poll();
+        })}, t('Delete'))))),
       h('div', {class: 'row'}, h('button', {onclick: guard(async e => { const b = e.currentTarget; b.disabled = true; try { const r = await api('POST', '/people/sync'); toast(t('{n} people fetched.', {n: r.count})); } finally { b.disabled = false; await load(); } })}, t('Fetch people again'))),
     ].filter(Boolean));
   });
+  function rename(p) {
+    const name = h('input', {value: p.name, maxLength: 100, 'aria-label': t('Name')}), err = h('p', {class: 'err', role: 'alert'}), more = h('div', {class: 'stack tight'});
+    const done = async () => { d.close(); await load(); app.poll(); };
+    const save = async both => {
+      err.textContent = ''; more.replaceChildren();
+      try {
+        const {same} = await api('PUT', '/people/' + p.id, {name: name.value, both});
+        if (!same) return await done();
+        more.replaceChildren(h('p', {}, t('There is already a person called {name}. Is it the same person?', {name: name.value.trim()})), h('div', {class: 'row'},
+          h('button', {type: 'button', class: 'primary', onclick: async () => { try { await api('POST', `/people/${p.id}/link`, {target: same}); await done(); } catch (x) { err.textContent = x.message; } }}, t('Yes, merge them')), h('button', {type: 'button', onclick: () => save(true)}, t('No, keep both'))));
+      } catch (x) { err.textContent = x.message; }
+    };
+    const d = modal(t('Edit name'), h('form', {class: 'stack', onsubmit: e => { e.preventDefault(); save(false); }}, name, err, more, h('div', {class: 'row'}, h('button', {class: 'primary'}, t('Save')), h('button', {type: 'button', onclick: () => d.close()}, t('Cancel')))), 'slim');
+    name.focus(); name.select();
+  }
   load();
   return h('section', {class: 'stack'}, h('h2', {}, t('People')), h('div', {style: 'max-width:560px'}, body));
 }

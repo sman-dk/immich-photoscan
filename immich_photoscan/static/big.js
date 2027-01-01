@@ -16,7 +16,7 @@ export function luts(adj, levels) {
   });
 }
 export function recolor(px, adj, levels) {
-  if (!Object.values(adj).some(Boolean)) return;
+  if (!Object.entries(adj).some(([k, v]) => v && k !== 'dust')) return;
   const [R, G, B] = luts(adj, levels), d = px.data, s = 1 + adj.saturation / 100;
   for (let i = 0; i < d.length; i += 4) {
     const r = R[d[i]], g = G[d[i + 1]], b = B[d[i + 2]];

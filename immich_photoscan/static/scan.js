@@ -6,6 +6,8 @@ import {bigView} from './big.js';
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform), UNDO = MAC ? '⌘Z' : 'Ctrl+Z', REDO = MAC ? '⇧⌘Z' : 'Ctrl+Y';
 const history = new Map(); // scan -> {last, undo, redo, at, what}; survives switching between pages
+const isFilm = s => /transpar|\btpu|\btma|film|slide|negative|positive/i.test(s || ''); // as is_film() in scanner.py
+const WHOLE = 1200; // as in worker.py: above this, only the frames are scanned
 const snap = photos => photos.map(p => ({id: p.id, box: {...p.box}, quarter: p.quarter, adj: {...p.adj}}));
 const near = v => JSON.stringify(v, (k, x) => typeof x === 'number' ? Math.round(x * 100) / 100 : x);
 /** What differs between two states, e.g. ['12.adj.contrast'] */
@@ -25,14 +27,15 @@ export async function scanPage(root, app) {
   let scans = [], scan = null, sel = [], ed = null, follow = null, devices = [], opts = null, timer, alive = true, loading = false;
   const device = h('select', {'aria-label': t('Scanner')}), dpi = h('select', {}), source = h('select', {}), stack = h('select', {}), passes = h('select', {}, [[1, t('Normal')], [2, t('Good, 2 passes')], [4, t('Thorough, 4 passes')]].map(([v, name]) => h('option', {value: v, selected: v === store.get('passes', 1)}, name)));
   const go = h('button', {class: 'primary scanbtn', disabled: true}, t('Scan')), msg = h('div'), list = h('div', {class: 'scans stack tight'}), todo = h('div', {class: 'scans stack tight'}), todoBox = h('section', {class: 'todo stack tight', hidden: true}, h('h3', {}, t('Not prepared')), todo);
-  const passF = h('label', {class: 'fld'}, h('span', {}, t('Quality')), passes), srcF = h('label', {class: 'fld'}, h('span', {}, t('Source')), source), editStack = h('button', {}, t('Edit'));
+  const passF = h('label', {class: 'fld'}, h('span', {}, t('Quality')), passes), srcF = h('label', {class: 'fld'}, h('span', {}, t('Source')), source), dpiF = h('label', {class: 'fld'}, h('span', {}, t('Resolution')), dpi), editStack = h('button', {}, t('Edit'));
+  const bright = h('input', {type: 'checkbox', checked: store.get('bright', true), onchange: () => store.set('bright', bright.checked)}), brightF = h('label', {class: 'check', title: t('Film comes out of most scanners very dark. Turn this off if yours becomes too light.')}, bright, t('Brighten the film')), hint = h('p', {class: 'dim small'});
   const tools = h('div', {class: 'tools'}), stage = h('div', {class: 'stage'}), panel = h('aside', {class: 'side right stack', 'aria-label': t('Selected photo')}), big = bigView();
   const bigBtn = h('button', {class: 'bigtoggle', title: t('Show the photo large instead of the scan'), onclick: () => big.toggle()});
   const drawBig = () => { bigBtn.textContent = big.pinned ? t('Hide large image') : t('Show large image'); bigBtn.classList.toggle('on', big.pinned); bigBtn.setAttribute('aria-pressed', big.pinned); };
   big.onpin(drawBig); drawBig(); big.follow(panel);
   root.replaceChildren(h('aside', {class: 'side stack'},
     h('div', {class: 'fld'}, h('span', {}, t('Scanner')), h('div', {class: 'row'}, h('div', {class: 'grow'}, device), h('button', {title: t('Look for scanners again'), onclick: () => loadDevices(true)}, t('Search')))),
-    srcF, h('label', {class: 'fld'}, h('span', {}, t('Resolution')), dpi), passF,
+    srcF, dpiF, passF, brightF, hint,
     h('div', {class: 'fld'}, h('span', {}, t('Batch')), h('div', {class: 'row'}, h('div', {class: 'grow'}, stack), editStack, h('button', {onclick: () => newStack()}, t('New')))),
     go, msg, todoBox, h('h3', {}, t('Sent to review')), list),
     h('section', {class: 'center'}, tools, h('div', {class: 'stagewrap'}, stage, big.el)), panel);
@@ -53,14 +56,15 @@ export async function scanPage(root, app) {
       try { opts = await api('GET', `/scanners/options?device=${encodeURIComponent(device.value)}` + (src ? '&source=' + encodeURIComponent(src) : '')); }
       catch (e) { toast(e.message); }
     }
-    if (!src) { srcF.hidden = !(opts?.sources.length > 1); source.replaceChildren(...(opts?.sources || []).map(x => h('option', {value: x, selected: x === opts.source}, x))); }
+    if (!src) { srcF.hidden = !(opts?.sources.length > 1); const films = opts?.films || []; source.replaceChildren(...(opts?.sources || []).map(x => h('option', {value: x, selected: x === opts.source}, films.includes(x) ? t('Slides and film') + (films.length > 1 ? ` (${x})` : '') : x))); }
     const want = store.get('dpi', opts?.dpi);
     dpi.replaceChildren(...(opts?.dpis || []).map(x => h('option', {value: x, selected: x === (opts.dpis.includes(want) ? want : opts.dpi)}, x + ' DPI')));
     drawJob();
   };
+  const film = () => isFilm(source.value), areas = () => film() || (+dpi.value > WHOLE && !feeder()); // a preview first
   const feeder = () => /feeder|adf|duplex/i.test(source.value);
   passes.onchange = () => store.set('passes', +passes.value);
-  device.onchange = () => { const d = devices.find(x => x.id === device.value); if (d) store.set('scanner', {id: d.id, key: d.key}); loadOptions(); }; source.onchange = () => { passF.hidden = feeder(); loadOptions(source.value); }; dpi.onchange = () => store.set('dpi', +dpi.value);
+  device.onchange = () => { const d = devices.find(x => x.id === device.value); if (d) store.set('scanner', {id: d.id, key: d.key}); loadOptions(); }; source.onchange = () => loadOptions(source.value); dpi.onchange = () => { store.set('dpi', +dpi.value); drawJob(); };
   const drawStacks = () => {
     const cur = store.get('stack', null);
     stack.replaceChildren(h('option', {value: ''}, t('No batch')), ...app.lists.stacks.map(x => h('option', {value: x.id, selected: x.id === cur}, x.name)));
@@ -73,18 +77,20 @@ export async function scanPage(root, app) {
 
   go.onclick = guard(async () => {
     go.disabled = true;
-    try { follow = (await api('POST', '/scans', {device: device.value, dpi: +dpi.value, source: source.value || null, stack_id: +stack.value || null, passes: feeder() ? 1 : +passes.value})).id; app.poll(); }
+    try { follow = (await api('POST', '/scans', {device: device.value, dpi: +dpi.value, source: source.value || null, stack_id: +stack.value || null, passes: feeder() || areas() ? 1 : +passes.value, bright: bright.checked})).id; app.poll(); }
     catch (e) { drawJob(); throw e; }
   });
   function drawJob() {
     const st = app.status, j = st.job;
-    go.disabled = j.active || !opts; go.textContent = j.active ? t('Scanning …') : t('Scan');
-    msg.replaceChildren(...(j.active ? [h('div', {class: 'stack tight'}, h('progress', {max: 100, value: j.progress, 'aria-label': t('Scanning in progress')}), h('button', {onclick: guard(() => api('POST', '/scans/cancel'))}, t('Stop')))]
+    go.disabled = j.active || !opts; go.textContent = j.active ? t('Scanning …') : areas() ? t('Preview') : t('Scan');
+    passF.hidden = feeder() || areas(); dpiF.hidden = film(); brightF.hidden = !film(); hint.hidden = !areas();
+    hint.textContent = film() ? t('Take the white sheet out of the lid and use the film holder. A quick preview comes first, and then only the slides are scanned in high resolution.') : t('At this resolution a quick preview comes first, and then only the frames are scanned. The whole glass would take up several GB.');
+    msg.replaceChildren(...(j.active ? [h('div', {class: 'stack tight'}, j.parent && h('span', {class: 'small'}, t('Frame {n} of {total}', {n: j.step, total: j.steps})), h('progress', {max: 100, value: j.progress, 'aria-label': t('Scanning in progress')}), h('button', {onclick: guard(() => api('POST', '/scans/cancel'))}, t('Stop')))]
       : st.processing ? [h('p', {class: 'dim small'}, t('Finding photos. You can start the next scan now.'))] : []));
   }
   // The history follows from what changes, so every action can be undone without special handling
   function record(silent) {
-    if (!scan || scan.status !== 'done') return;
+    if (!scan || scan.status !== 'done' || (app.status.job.active && app.status.job.parent === scan.id)) return;
     const state = snap(scan.photos), e = history.get(scan.id);
     if (!e) return void history.set(scan.id, {last: state, undo: [], redo: [], at: 0, what: ''});
     const d = diff(e.last, state);
@@ -99,7 +105,7 @@ export async function scanPage(root, app) {
     e.last = state;
     drawTools();
   }
-  let stepping = false;
+  let stepping = false, framing = 0; // framing: the number of frames being scanned right now
   const step = guard(async back => {
     if (stepping || !scan || scan.ready || scan.status !== 'done' || ed?.busy() || panel.querySelector('input:active')) return;
     stepping = true;
@@ -147,6 +153,24 @@ export async function scanPage(root, app) {
     const s = scan, text = s.ready || s.photos.some(p => p.approved || p.immich_url) ? t('The original and all photos on it are deleted here for good, including the reviewed ones. Photos that are already in Immich stay there.') : t('The original and all frames on it are deleted for good.');
     if (await ask(t('Delete the scan?'), text, t('Delete for good'))) { await api('DELETE', '/scans/' + s.id); scan = null; sel = []; await loadScans(true); app.poll(); }
   })}, t('Delete scan'));
+  /** On a preview: choose the resolution and scan the frames one by one */
+  function frameTools() {
+    const a = scan.area, mm = scan.photos.reduce((s, {box: b}) => { const r = b.angle * Math.PI / 180, c = Math.abs(Math.cos(r)), n = Math.abs(Math.sin(r)), k = 25.4 / scan.dpi; return s + ((b.w * c + b.h * n) * k + 3) * ((b.w * n + b.h * c) * k + 3); }, 0);
+    const size = keep => { const gb = mm * (keep / 25.4) ** 2 * (a.film ? 6 : 3) / 1e9; return gb >= 1 ? gb.toFixed(1).replace('.', LANG === 'en' ? '.' : ',') + ' GB' : Math.max(1, Math.round(gb * 1000)) + ' MB'; };
+    const list = a.dpis.flatMap(d => d >= 4800 && a.dpis.includes(d / 2) ? [[d, d / 2], [d, d]] : [[d, d]]);
+    const key = a.film ? 'filmdpi' : 'framedpi', best = a.film ? (list.find(([d, k]) => d === 4800 && k < d) || list.filter(([d]) => d <= 2400).at(-1) || list[0]) : [a.dpi, a.dpi];
+    const want = (a.film ? store.get(key, null) : null) || best.join('/');
+    const pick = h('select', {style: 'width:auto', 'aria-label': t('Resolution'), onchange: () => { if (a.film) store.set(key, pick.value); }}, list.map(([d, k]) => h('option', {value: d + '/' + k, selected: d + '/' + k === want}, (k < d ? t('{dpi} DPI, saved as {keep}', {dpi: d, keep: k}) : d + ' DPI') + (mm ? ' · ' + t('up to {size}', {size: size(k)}) : ''))));
+    const dust = h('input', {type: 'checkbox', checked: store.get('dust', true), onchange: () => store.set('dust', dust.checked)});
+    const n = scan.photos.length, busy = app.status.job.active;
+    return [a.ir && h('label', {class: 'check', title: t('An extra pass with infrared light shows where the dust is. It does not work with Kodachrome and black-and-white film.')}, dust, t('Remove dust')), pick,
+      h('button', {class: 'primary', disabled: !n || busy, onclick: guard(async () => {
+        const id = scan.id, [d, k] = pick.value.split('/').map(Number);
+        await flush();
+        await api('POST', `/scans/${id}/frames`, {dpi: d, keep: k, dust: !!a.ir && dust.checked});
+        history.delete(id); await app.poll(); drawTools();
+      })}, busy ? t('Scanning …') : n === 1 ? t('Scan the frame →') : t('Scan {n} frames →', {n}))];
+  }
   function drawTools() {
     if (scan.ready) return tools.replaceChildren(h('span', {class: 'dim'}, t('✓ Sent to review. Crop and colours are locked.')), h('span', {style: 'flex:1'}), delScan(), h('button', {onclick: () => setReady(false)}, t('Back to preparation')));
     const one = sel.length === 1, id = sel[0];
@@ -159,7 +183,7 @@ export async function scanPage(root, app) {
       act(t('Merge'), () => api('POST', '/photos/merge', {ids: sel}), {disabled: sel.length < 2, title: t('Select several frames with Ctrl or Shift')}),
       act(t('Find photos again'), async () => { if (await ask(t('Find photos again?'), t('All frames on the scan are replaced, and the new ones do not include what you have written. This can be undone.'), t('Find again'))) { sel = []; await api('POST', `/scans/${scan.id}/redetect`); } }),
       delScan(),
-      h('span', {style: 'flex:1'}), h('button', {class: 'primary', disabled: !scan.photos.length, onclick: () => setReady(true)}, t('Send to review →'))]);
+      h('span', {style: 'flex:1'}), ...(scan.area ? frameTools() : [h('button', {class: 'primary', disabled: !scan.photos.length, onclick: () => setReady(true)}, t('Send to review →'))])].filter(Boolean));
   }
   const refit = guard(async (p, what, done) => {
     await api('POST', `/photos/${p.id}/${what}`);
@@ -182,11 +206,12 @@ export async function scanPage(root, app) {
     };
     const turn = n => patch(p.id, {quarter: (p.quarter + n + 4) % 4});
     const st = app.lists.stacks.find(x => x.id === scan.stack_id);
-    panel.replaceChildren(h('div', {class: 'pimg'}, view), bigBtn, h('div', {class: 'row'}, h('button', {class: 'grow', onclick: () => turn(-1)}, t('↺ Left')), h('button', {class: 'grow', onclick: () => turn(1)}, t('Right ↻')), h('button', {class: 'grow', onclick: () => turn(2)}, '180°')),
-      h('div', {class: 'row'}, h('button', {class: 'grow', title: t('Turn the frame so it follows the edges of the photo'), onclick: () => refit(p, 'straighten', t('Straightened. {key} undoes it.', {key: UNDO}))}, t('Straighten')),
+    const dust = p.dust && h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: !!p.adj.dust, onchange: e => patch(p.id, {adj: {...adj, dust: +e.target.checked}})}), t('Remove dust'));
+    panel.replaceChildren(h('div', {class: 'pimg'}, view), bigBtn, dust || '', h('div', {class: 'row'}, h('button', {class: 'grow', onclick: () => turn(-1)}, t('↺ Left')), h('button', {class: 'grow', onclick: () => turn(1)}, t('Right ↻')), h('button', {class: 'grow', onclick: () => turn(2)}, '180°')),
+      scan.area?.film || isFilm(scan.source) ? '' : h('div', {class: 'row'}, h('button', {class: 'grow', title: t('Turn the frame so it follows the edges of the photo'), onclick: () => refit(p, 'straighten', t('Straightened. {key} undoes it.', {key: UNDO}))}, t('Straighten')),
         h('button', {class: 'grow', title: t('Remove lid and pale paper border all the way round'), onclick: () => refit(p, 'trim', t('Border trimmed. {key} undoes it.', {key: UNDO}))}, t('Trim border'))),
       p.empty ? h('button', {title: t('Make the frame just small enough to contain only scanned image'), onclick: () => refit(p, 'cut-empty', t('Empty corners trimmed. {key} undoes it.', {key: UNDO}))}, t('Trim empty corners')) : '',
-      h('div', {class: 'stack tight'}, h('div', {class: 'row'}, h('h2', {class: 'grow'}, t('Colours')), h('button', {class: 'link', onclick: () => patch(p.id, {adj: {}})}, t('Reset'))), ADJ.map(slide)),
+      h('div', {class: 'stack tight'}, h('div', {class: 'row'}, h('h2', {class: 'grow'}, t('Colours')), h('button', {class: 'link', onclick: () => patch(p.id, {adj: {dust: p.adj.dust}})}, t('Reset'))), ADJ.map(slide)),
       h('div', {class: 'row'}, h('button', {onclick: guard(async () => { await api('POST', `/scans/${scan.id}/adjust`, adj); await load(scan.id); toast(t('The colours have been applied to the whole scan.')); })}, t('Apply to whole scan')),
         h('button', {onclick: guard(async () => { await api('PUT', '/settings', {adj}); toast(t('New scans get these colours.')); })}, t('Save as default')),
         st && h('button', {onclick: guard(async () => { await api('PUT', '/stacks/' + st.id, {name: st.name, ...st.defaults, adj}); await app.reload(); toast(t('New scans in {name} get these colours.', {name: st.name})); })}, t('Save as the batch’s colours'))),
@@ -226,6 +251,9 @@ export async function scanPage(root, app) {
   return {
     async refresh(changed) {
       drawJob();
+      const j = app.status.job, was = framing;
+      framing = j.active && j.parent ? j.steps : 0;
+      if (was !== framing && scan?.area) drawTools();
       if (!changed || loading) return;
       loading = true;
       try {
@@ -237,6 +265,11 @@ export async function scanPage(root, app) {
           const working = scan && scan.id !== f.id && !scan.ready && scan.status === 'done';
           if (working) { if (f.status === 'failed') toast(t('The scan failed: {error}', {error: f.error})); await load(scan.id); }
           else { sel = scan?.id === f.id ? sel : []; await load(f.id); }
+        }
+        else if (was && !framing) {
+          const left = scans.find(x => x.id === j.parent);
+          if (left?.error) toast(left.error); else if (!left) toast(was === 1 ? t('The photo has been scanned and sent to review.') : t('{n} photos have been scanned and sent to review.', {n: was}));
+          await load(left ? left.id : scans[0].id);
         }
         else if (scan && !document.querySelector('dialog')) await load(scan.id).catch(async () => { scan = null; await loadScans(true); });
       } finally { loading = false; }

@@ -961,6 +961,108 @@ def test_photo_with_a_pale_corner_is_not_cut():
     assert len(imaging.detect(page)) == 1
 
 
+@pytest.fixture
+def canoscan(monkeypatch, tmp_path):
+    """A simulated CanoScan 9000F that follows the same rules as SANE's pixma driver."""
+    exe = tmp_path / "scanimage"
+    exe.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).parent / "fake_scanimage.py"}" "$@"\n')
+    exe.chmod(0o755)
+    monkeypatch.setitem(scanner.ENV, "PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setitem(scanner.ENV, "FAKE_LOG", str(tmp_path / "log"))
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    scanner.devices(True)
+    yield lambda: [json.loads(x) for x in (tmp_path / "log").read_text().splitlines() if "-A" not in x and "-f" not in x]
+    monkeypatch.undo()
+    scanner._opts.clear()
+    scanner.devices(True)
+
+
+PIXMA, TPU = "pixma:04A91908_TEST", "Transparency Unit"
+
+
+def frames(c, s, **kw):
+    r = c.post(f"/api/scans/{s['id']}/frames", json=kw)
+    assert r.status_code == 200, r.text
+    wait(lambda: not c.get("/api/status").json()["job"]["active"], 120)
+    return [c.get(f"/api/scans/{db.one('SELECT scan_id FROM photos WHERE id=?', p['id'])['scan_id']}").json() for p in s["photos"]]
+
+
+@pytest.mark.parametrize("flip", [False, True], ids=["normal", "180"])
+def test_slides(c, canoscan, monkeypatch, flip):
+    o = c.get("/api/scanners/options", params={"device": PIXMA, "source": TPU}).json()
+    assert o["dpis"][-1] == 9600 and o["films"] == [TPU] and o["ir"] == ["mode", "Infrared"]
+    c.put("/api/settings", json={"flip": {scanner.setting_key(PIXMA): flip}})
+    s = scan(c, device=PIXMA, source=TPU, dpi=75)
+    assert s["status"] == "done" and len(s["photos"]) == 3, s["error"]  # not the empty place or the calibration window
+    assert s["dpi"] == 300 and s["area"]["ir"]
+    assert c.post(f"/api/scans/{s['id']}/ready", json={"ready": True}).status_code == 400
+    assert c.post(f"/api/scans/{s['id']}/frames", json=dict(dpi=1234, keep=1234)).status_code == 400
+    first = s["photos"][0]["id"]
+    patch(c, first, description="Kop", adj={"auto": 30})
+    new = frames(c, s, dpi=2400, keep=1200, dust=True)
+    assert c.get(f"/api/scans/{s['id']}").status_code == 404  # the preview is gone
+    for a, n in zip(s["photos"], new):
+        p = n["photos"][0]
+        assert n["ready"] and n["status"] == "done" and n["dpi"] == 1200 and not n["error"] and p["dust"] and p["adj"]["dust"] == 1 and p["id"] == a["id"]
+        raw = imaging.read(imaging.raw_path(n["id"]), deep=True)
+        assert raw.dtype == np.uint16 and 1.5e6 < raw.shape[0] * raw.shape[1] < 2.6e6
+        # The frame still surrounds the picture, although this part of the glass is 0.5 mm off: lit inside, dark just outside
+        size = lambda d: imaging.extract(raw, {**p["box"], "w": p["box"]["w"] + d, "h": p["box"]["h"] + d}).max(axis=2) / 65535
+        edge = lambda x: np.concatenate([x[0], x[-1], x[:, 0], x[:, -1]])
+        assert np.median(edge(size(0))) > 0.1 and np.percentile(edge(size(50)), 90) < 0.1
+    got = {p["id"]: p for n in new for p in n["photos"]}[first]
+    assert got["description"] == "Kop" and got["adj"]["auto"] == 30
+    # Dust is gone, and comes back when it is turned off
+    p = db.one("SELECT * FROM photos WHERE id=?", first)
+    clean, dirty = (imaging.render_full({**p, "adj": {"dust": d}}).astype(int) for d in (1, 0))
+    changed = np.abs(clean - dirty).max(axis=2) > 25
+    assert 0.0005 < changed.mean() < 0.02
+    assert imaging.render_key(p) != imaging.render_key({**p, "adj": {**p["adj"], "dust": 0}})
+    # The source has to come before the mode, and both before the resolution. Otherwise the driver falls back to 300 DPI.
+    for a in canoscan():
+        assert a.index("--source") < a.index("--mode") < a.index("--resolution")
+    c.put("/api/settings", json={"flip": {scanner.setting_key(PIXMA): False}})
+
+
+def test_film_that_blocks_infrared(c, canoscan, monkeypatch):
+    s = scan(c, device=PIXMA, source=TPU, dpi=300)
+    for p in s["photos"][1:]:
+        c.delete(f"/api/photos/{p['id']}")
+    s = c.get(f"/api/scans/{s['id']}").json()
+    monkeypatch.setitem(scanner.ENV, "FAKE_KODACHROME", "1")
+    n = frames(c, s, dpi=1200, keep=1200, dust=True)[0]
+    assert n["status"] == "done" and "Kodachrome" in n["error"] and not n["photos"][0]["dust"] and not n["photos"][0]["adj"]["dust"]
+    monkeypatch.delitem(scanner.ENV, "FAKE_KODACHROME")
+
+
+def test_prints_in_high_resolution(c, canoscan):
+    s = scan(c, device=PIXMA, source="Flatbed", dpi=2400)
+    assert s["dpi"] == 300 and s["area"] and len(s["photos"]) == 1
+    r = c.post(f"/api/scans/{s['id']}/frames", json=dict(dpi=4800, keep=4800))
+    assert r.status_code == 400 and "4800" in r.json()["detail"]  # larger than one image can be
+    n = frames(c, s, dpi=1200, keep=1200)[0]
+    w = n["photos"][0]["box"]["w"] / 1200 * 25.4
+    assert n["photos"][0]["dust"] is False and abs(w - 90) < 1
+
+
+def test_stopped_frame_scan_keeps_the_rest(c, canoscan, monkeypatch):
+    s = scan(c, device=PIXMA, source=TPU, dpi=300)
+    real, n = scanner.grab, []
+
+    def grab(*a, **k):
+        n.append(1)
+        if len(n) == 2:
+            raise scanner.ScanError("Scanneren røg af")
+        return real(*a, **k)
+
+    monkeypatch.setattr(scanner, "grab", grab)
+    c.post(f"/api/scans/{s['id']}/frames", json=dict(dpi=600, keep=600))
+    wait(lambda: not c.get("/api/status").json()["job"]["active"])
+    left = c.get(f"/api/scans/{s['id']}").json()
+    assert len(left["photos"]) == 2 and left["error"] == "Scanneren røg af" and not left["ready"]
+    assert c.delete(f"/api/scans/{s['id']}").status_code == 200
+
+
 LOCALES = Path(config.__file__).parent / "static/locales"
 
 
@@ -1140,3 +1242,60 @@ def test_required_fields(c, immich):
         assert upload(c, j)[j]["status"] == "uploaded"
     finally:
         put(date="unknown", place="", people="", description="")
+
+
+def test_local_people_can_be_corrected_and_deleted(c, immich):
+    for x in c.get("/api/people").json()["local"]:
+        assert c.delete(f"/api/people/{x['id']}").status_code == 200
+    immich["people"]["bo"] = dict(name="Bo Immich", birth=None, seen=1)
+    assert c.post("/api/people/sync").status_code == 200
+    s = scan(c)
+    a, b = (p["id"] for p in s["photos"][:2])
+    box = [0.2, 0.2, 0.2, 0.2]
+    kim, bo = new_person(c, "Kmi"), new_person(c, "Bo Imich")
+    patch(c, a, faces=[dict(person=kim, rect=box), dict(person=bo)])
+    st = c.post("/api/stacks", json=dict(name=f"People {time.time()}", people=[kim])).json()["id"]
+    ready(c, s)
+    local = lambda: {x["name"]: x for x in c.get("/api/people").json()["local"]}
+    assert local()["Kmi"]["photos"] == 1 and "Bo Immich" not in local()
+    rename = lambda i, name, **kw: c.put(f"/api/people/{i}", json=dict(name=name, **kw))
+
+    assert rename(kim, "  Kim  Ny ").json() == {"same": None} and "Kim Ny" in local()
+    assert rename(kim, " ").status_code == 400
+    # A name someone in Immich already has: nothing is saved until the user has chosen
+    target = rename(bo, "bo immich").json()["same"]
+    assert target and "Bo Imich" in local()
+    assert c.post(f"/api/people/{bo}/link", json={"target": target}).status_code == 200
+    assert target in {f["person"] for f in get_photo(c, a)["faces"]} and "Bo Imich" not in local()
+    # Two local people can be merged or both kept
+    two = new_person(c, "Kim To")
+    assert rename(two, "Kim Ny").json()["same"] == kim
+    assert rename(two, "Kim Ny", both=True).json() == {"same": None}
+    assert c.post(f"/api/people/{two}/link", json={"target": kim}).status_code == 200
+
+    # Once in Immich, name and existence belong there
+    patch(c, a, date=dict(prec="year", y=1980), approved=True)
+    assert upload(c, a)[a]["status"] == "uploaded"
+    assert "Kim Ny" in [x["name"] for x in immich["people"].values()] and "Kim Ny" not in local()
+    assert rename(kim, "Andet").status_code == 400 and c.delete(f"/api/people/{kim}").status_code == 400
+    key = next(k for k, x in immich["people"].items() if x["name"] == "Kim Ny")
+    immich["people"][key]["name"] = "Kim Rettet"
+    c.post("/api/people/sync")
+    assert db.one("SELECT name FROM people WHERE id=?", kim)["name"] == "Kim Rettet" and get_photo(c, a)["status"] == "uploaded"
+
+    # Delete: the box stays without a name, the batch forgets the person, and a required field has to be looked at again
+    fejl = new_person(c, "Fejl")
+    try:
+        c.put("/api/settings", json={"required": {"people": "yes"}})
+        patch(c, b, date=dict(prec="year", y=1981), faces=[dict(person=fejl, rect=box)], approved=True)
+        db.update("stacks", st, defaults={**db.one("SELECT defaults FROM stacks WHERE id=?", st)["defaults"], "people": [kim, fejl]})
+        db.update("photos", b, upload_state="test")
+        assert c.delete(f"/api/people/{fejl}").status_code == 400
+        db.update("photos", b, upload_state=None)
+        assert c.delete(f"/api/people/{fejl}").status_code == 200
+        p = get_photo(c, b)
+        assert [f["person"] for f in p["faces"] if f["rect"]].count(None) >= 1 and not [f for f in p["faces"] if f["person"] == fejl]
+        assert not p["approved"] and get_photo(c, a)["approved"]
+        assert db.one("SELECT defaults FROM stacks WHERE id=?", st)["defaults"]["people"] == [kim] and "Fejl" not in local()
+    finally:
+        c.put("/api/settings", json={"required": {"people": ""}})

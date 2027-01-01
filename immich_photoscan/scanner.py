@@ -95,34 +95,38 @@ def describe(o):
         spec = o["resolution"][0]
         rng = re.match(r"(\d+)(?:\.\d+)?\.\.(\d+)", spec)
         if rng:
-            dpis = [d for d in (150, 200, 300, 400, 600, 800, 1200, 2400) if int(rng[1]) <= d <= int(rng[2])]
+            dpis = [d for d in (150, 200, 300, 400, 600, 800, 1200, 1600, 2400, 3200, 4800, 6400, 9600) if int(rng[1]) <= d <= int(rng[2])]
         else:
             dpis = [int(float(x)) for x in re.findall(r"\d+(?:\.\d+)?", spec.split("(")[0])]
     choices = lambda k: re.sub(r"\s*\(.*\)$", "", o[k][0]).split("|") if k in o else []
     modes = choices("mode")
     mode = next((m for m in modes if re.fullmatch(r"colou?r", m, re.I)), next((m for m in modes if re.search("colou?r", m, re.I)), None))
-    sources = choices("source")
+    every = choices("source")
+    sources = [s for s in every if not INFRARED.search(s)]
+    ir = next((("mode", m) for m in modes if INFRARED.search(m)), next((("source", s) for s in every if INFRARED.search(s)), None))
     default = next((s for s in sources if "flatbed" in s.lower()), o["source"][1] if "source" in o else None)
     tune = {}
     for k in ("brightness", "contrast"):  # the scanner's own processing, before the image is reduced to 8 bits
         if k in o and (m := re.match(r"(-?\d+)\.\.(-?\d+)", o[k][0])):
             tune[k] = dict(min=int(m[1]), max=int(m[2]), default=int(float(o[k][1])))
     return dict(tune=tune, dpis=dpis, dpi=600 if 600 in dpis else (max([d for d in dpis if d <= 600], default=max(dpis)) if dpis else None),
-                sources=sources, source=default, mode=mode, depth8="depth" in o and "8" in re.findall(r"\d+", o["depth"][0]),
+                sources=sources, source=default, mode=mode, films=[s for s in sources if is_film(s)], ir=ir,
+                **{f"depth{n}": "depth" in o and str(n) in re.findall(r"\d+", o["depth"][0]) for n in (8, 16)},
                 x=_range_max(o["x"][0]) if "x" in o else None, y=_range_max(o["y"][0]) if "y" in o else None)
 
 
-def options(device, source=None):
+def options(device, source=None, mode=None):
+    """What the scanner can do. Resolutions depend on the source, and on some scanners on the mode as well."""
     if device not in [d["id"] for d in devices()]:
         raise ScanError(tr("The scanner can no longer be found. Refresh the list."))
     if device == DEMO_ID:
-        return dict(tune={}, dpis=[150, 300, 600], dpi=300, sources=["Flatbed"], source="Flatbed", mode="Color", depth8=True, x=210, y=297)
-    if (device, source) in _opts:
-        return _opts[device, source]
+        return dict(tune={}, dpis=[150, 300, 600], dpi=300, sources=["Flatbed"], source="Flatbed", mode="Color", films=[], ir=None, depth8=True, depth16=False, x=210, y=297)
+    if (device, source, mode) in _opts:
+        return _opts[device, source, mode]
     if not DEVICE.acquire(timeout=0.2):
         raise ScanError(tr("The scanner is in use right now."))
     try:
-        r = subprocess.run(["scanimage", "-d", device, *(["--source", source] if source else []), "-A"],
+        r = subprocess.run(["scanimage", "-d", device, *(["--source", source] if source else []), *(["--mode", mode] if mode else []), "-A"],
                            capture_output=True, text=True, timeout=60, env=ENV)
     except subprocess.TimeoutExpired:
         raise ScanError(tr("The scanner is not responding."))
@@ -131,9 +135,9 @@ def options(device, source=None):
     o = describe(parse_options(r.stdout))
     if r.returncode or not (o["dpis"] or o["mode"]):
         raise ScanError(friendly(r.stderr))
-    _opts[device, source] = o
-    if source is None:
-        _opts[device, o["source"]] = o  # the default source then needs no second lookup
+    _opts[device, source, mode] = o
+    if source is None and mode is None:
+        _opts[device, o["source"], None] = o  # the default source then needs no second lookup
     return o
 
 
@@ -146,6 +150,14 @@ def friendly(err):
             return v
     lines = [x for x in err.replace("\r", "\n").splitlines() if x.strip() and "Progress" not in x]
     return (lines[-1] if lines else tr("The scanner reported an unknown error."))[:300]
+
+
+INFRARED = re.compile("infra", re.I)
+
+
+def is_film(source):
+    """A source that shines light through the original."""
+    return bool(source and re.search(r"transpar|\btpu|\btma|film|slide|negative|positive", source, re.I))
 
 
 def is_feeder(source):
@@ -165,23 +177,39 @@ def scan(device, dpi, source, outdir, on_progress, cancel, passes=1, tune=None):
     return files
 
 
-def _scan(device, dpi, source, outdir, on_progress, cancel, tune):
-    o = options(device, source if source else None)
+def grab(device, dpi, source, outdir, on_progress, cancel, tune=None, area=None, ir=None):
+    """One area (left, top, width, height in mm), in colour or with the infrared light from options()["ir"]."""
+    mode = None
+    if ir:
+        source, mode = (ir[1], None) if ir[0] == "source" else (source, ir[1])
+        have = options(device, source, mode)["dpis"]
+        dpi = max([d for d in have if d <= dpi], default=min(have))
+    return _scan(device, dpi, source, outdir, on_progress, cancel, tune or {}, area, mode)[0], dpi
+
+
+def _scan(device, dpi, source, outdir, on_progress, cancel, tune, area=None, mode=None):
+    o = options(device, source if source else None, mode)
     if dpi not in o["dpis"]:
         raise ScanError(tr("The scanner does not support that resolution."))
-    if source and source not in o["sources"]:
+    if source and source not in o["sources"] and not INFRARED.search(source):
         raise ScanError(tr("Unknown scanner source."))
-    cmd = ["scanimage", "-d", device, "--format=tiff", "--progress", "--resolution", str(dpi)]
+    # The order matters: a new source can reset the mode, and both can reset the resolution
+    cmd = ["scanimage", "-d", device, "--format=tiff", "--progress"]
     if source:
         cmd += ["--source", source]
-    if o["mode"]:
-        cmd += ["--mode", o["mode"]]
-    if o["depth8"]:
+    if mode or o["mode"]:
+        cmd += ["--mode", mode or o["mode"]]
+    if o["depth16"] and (is_film(source) or INFRARED.search(source or "")):
+        cmd += ["--depth", "16"]
+    elif o["depth8"]:
         cmd += ["--depth", "8"]
+    cmd += ["--resolution", str(dpi)]
     for k, t in o["tune"].items():
         if k in tune and tune[k] != t["default"]:
             cmd += [f"--{k}={min(t['max'], max(t['min'], int(tune[k])))}"]
-    if o["x"] and o["y"]:
+    if area:
+        cmd += [x for k, v in zip(("-l", "-t", "-x", "-y"), area) for x in (k, f"{v:.3f}")]
+    elif o["x"] and o["y"]:
         cmd += ["-x", f"{o['x']:g}", "-y", f"{o['y']:g}"]
     feeder = is_feeder(source)
     single = outdir / "p0001.tif"
@@ -220,6 +248,8 @@ def _scan(device, dpi, source, outdir, on_progress, cancel, tune):
     if rc and not (feeder and files and rc == 7):
         _cache["list"] = None  # perhaps unplugged or under a new name
         _opts.clear()
+        if is_film(source) and "cancel" in err.lower():
+            raise ScanError(tr("The scanner stopped by itself. Has the white sheet been taken out of the lid?"))
         raise ScanError(friendly(err))
     if not files:
         raise ScanError(tr("The scanner did not deliver an image."))

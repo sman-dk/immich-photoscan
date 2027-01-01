@@ -117,6 +117,8 @@ def open_scan(i):
     s = get("scans", i, "AND status='done'")
     if s["ready"]:
         raise ValueError(tr("The scan has been sent to review. Take it back to preparation to edit it."))
+    if worker.job["active"] and worker.job["parent"] == i:
+        raise ValueError(tr("Wait until the scan has finished."))
     return s
 
 
@@ -156,16 +158,17 @@ def views(ps):
     # Duplicates are found across all photos
     pool = [(x["id"], x["phash"]) for x in db.rows(
         "SELECT p.id, phash FROM photos p JOIN scans s ON s.id=p.scan_id WHERE s.ready=1 AND deleted=0 AND phash IS NOT NULL")]
+    dusty = {s["id"] for s in db.rows("SELECT id FROM scans WHERE dust=1")}
     out, sizes = [], {s["id"]: (s["width"], s["height"]) for s in db.rows("SELECT id, width, height FROM scans WHERE width IS NOT NULL")}
     for p in ps:
         b = meta.bundle(p, places, names)
         t = b["taken"]
         dups = [i for i, h in pool if i != p["id"] and i not in p["dup_ok"] and p["phash"] and imaging.hash_distance(p["phash"], h) <= 8]
         out.append(dict(
-            id=p["id"], scan_id=p["scan_id"], stack_id=p["stack_id"], box=p["box"], quarter=p["quarter"] % 4, adj={**imaging.ADJ, **p["adj"]},
+            id=p["id"], scan_id=p["scan_id"], stack_id=p["stack_id"], box=p["box"], quarter=p["quarter"] % 4, adj={**imaging.ADJ, "dust": 0, **p["adj"]}, dust=p["scan_id"] in dusty,
             date=dict(prec=p["date_prec"], y=p["y"], m=p["m"], d=p["d"], circa=bool(p["circa"])), taken=t,
             description=p["description"], full_description=b["description"], place_id=p["place_id"], place=b["place"],
-            faces=[dict(id=f["id"], person=f["person"], rect=r) for f, r in people.visible(p)], tags=p["tags"], album=p["album"], approved=bool(p["approved"]), skipped=p["skipped"], missing=meta.missing(p), key=f"{imaging.look_key(p)}-{born(p)}", empty=imaging.has_empty(p["box"], *sizes[p["scan_id"]]), cut=f"{people.cut_key(p)}-{born(p)}", dups=dups,
+            faces=[dict(id=f["id"], person=f["person"], rect=r) for f, r in people.visible(p)], tags=p["tags"], album=p["album"], approved=bool(p["approved"]), skipped=p["skipped"], missing=meta.missing(p), key=f"{imaging.look_key(p)}-{born(p)}", empty=imaging.has_empty(p["box"], *sizes[p["scan_id"]]), cut=f"{people.cut_key(p)}{'-clean' if imaging.dusty(p) else ''}-{born(p)}", dups=dups,
             status=immich.state_of(p, b), error=p["upload_error"], immich_url=f"{config.IMMICH_URL}/photos/{p['immich_id']}" if p["immich_id"] and not p["immich_missing"] else None))
     return out
 
@@ -216,6 +219,7 @@ class ScanIn(BaseModel):
     source: Optional[str] = None
     stack_id: Optional[int] = None
     passes: Literal[1, 2, 4] = 1
+    bright: bool = True
 
 
 @app.post("/api/scans")
@@ -224,7 +228,20 @@ def scan_start(b: ScanIn):
         raise scanner.ScanError(tr("The scanner can no longer be found. Refresh the list."))
     if b.stack_id:
         get("stacks", b.stack_id)
-    return {"id": worker.start_scan(b.device, b.dpi, b.source or None, b.stack_id, b.passes)}
+    return {"id": worker.start_scan(b.device, b.dpi, b.source or None, b.stack_id, b.passes, b.bright)}
+
+
+class FramesIn(BaseModel):
+    dpi: int
+    keep: int
+    dust: bool = False
+
+
+@app.post("/api/scans/{i}/frames")
+def scan_frames(i: int, b: FramesIn):
+    """Scan the frames on a preview one by one in high resolution."""
+    get("scans", i, "AND status='done'")
+    worker.start_frames(i, b.dpi, b.keep, b.dust)
 
 
 @app.post("/api/scans/cancel")
@@ -260,7 +277,8 @@ class Ready(BaseModel):
 def scan_ready(i: int, b: Ready):
     """Send the scan to review, or take it back to preparation."""
     with db.LOCK:
-        get("scans", i, "AND status='done'")
+        if get("scans", i, "AND status='done'")["area"]:
+            raise ValueError(tr("This is only a preview. Scan the frames first."))
         if b.ready and not db.one("SELECT id FROM photos WHERE scan_id=? AND deleted=0", i):
             raise ValueError(tr("There are no photos on the scan. Add a frame, or delete the scan."))
         if not b.ready and db.one("SELECT id FROM photos WHERE scan_id=? AND upload_state IS NOT NULL", i):
@@ -287,19 +305,11 @@ def redetect(i: int):
 def scan_delete(i: int):
     """Deletes the original and its photos here. Immich is never touched."""
     s = get("scans", i)
-    if s["status"] in ("scanning", "processing"):
+    if s["status"] in ("scanning", "processing") or worker.job["active"] and worker.job["parent"] == i:
         raise ValueError(tr("Wait until the scan has finished."))
     if db.one("SELECT id FROM photos WHERE scan_id=? AND upload_state IS NOT NULL", i):
         raise ValueError(tr("Wait until the upload has finished."))
-    for p in db.rows("SELECT * FROM photos WHERE scan_id=?", i):
-        if p["export_path"]:
-            meta.remove_export(p["export_path"])
-        for f in (*config.CACHE.glob(f"foto-{p['id']:06d}-*"), *config.CACHE.glob(f"base-{p['id']:06d}-*")):
-            f.unlink(missing_ok=True)
-    db.execute("DELETE FROM photos WHERE scan_id=?", i)
-    db.execute("DELETE FROM scans WHERE id=?", i)
-    imaging.raw_path(i).unlink(missing_ok=True)
-    imaging.preview_path(i).unlink(missing_ok=True)
+    worker.remove_scan(i)
 
 
 @app.post("/api/scans/{i}/photos")
@@ -315,6 +325,7 @@ class Adj(BaseModel):
     contrast: int = Field(0, ge=-100, le=100)
     saturation: int = Field(0, ge=-100, le=100)
     warmth: int = Field(0, ge=-100, le=100)
+    dust: int = Field(0, ge=0, le=1)
 
 
 class PhotoState(BaseModel):
@@ -349,8 +360,8 @@ def scan_state(i: int, b: list[PhotoState]):
 @app.post("/api/scans/{i}/adjust")
 def adjust_all(i: int, b: Adj):
     open_scan(i)
-    for p in db.rows("SELECT id FROM photos WHERE scan_id=? AND deleted=0", i):
-        db.update("photos", p["id"], adj=b.model_dump(), updated=db.now())
+    for p in db.rows("SELECT id, adj FROM photos WHERE scan_id=? AND deleted=0", i):
+        db.update("photos", p["id"], adj={**b.model_dump(), "dust": p["adj"].get("dust", 0)}, updated=db.now())
         worker.refresh_hash(p["id"])
 
 
@@ -375,7 +386,7 @@ def settings():
 @app.put("/api/settings")
 def settings_save(b: Settings):
     if b.adj:
-        db.set_setting("adj", b.adj.model_dump())
+        db.set_setting("adj", b.adj.model_dump(exclude={"dust"}))
     if b.tags is not None:
         db.set_setting("tags", clean_list(b.tags))
     if b.flip is not None:
@@ -398,9 +409,9 @@ def settings_save(b: Settings):
 @app.post("/api/settings/apply")
 def settings_apply():
     """Use the default colours on everything that has not been prepared yet."""
-    ids = db.rows("SELECT p.id FROM photos p JOIN scans s ON s.id=p.scan_id WHERE deleted=0 AND s.ready=0 AND s.status='done'")
+    ids = db.rows("SELECT p.id, p.adj FROM photos p JOIN scans s ON s.id=p.scan_id WHERE deleted=0 AND s.ready=0 AND s.status='done'")
     for p in ids:
-        db.update("photos", p["id"], adj=db.setting("adj", {}), updated=db.now())
+        db.update("photos", p["id"], adj={**db.setting("adj", {}), **({"dust": 1} if p["adj"].get("dust") else {})}, updated=db.now())
         worker.refresh_hash(p["id"])
     return {"count": len(ids)}
 
@@ -710,9 +721,10 @@ def photo_base_info(i: int):
 @app.get("/api/photos/{i}/base.jpg")
 def photo_base(i: int, full: bool = False):
     """The photo without colour adjustments and fill colour, which the browser adds itself; with full in the scan's own resolution."""
-    p = {**photo(i), "adj": {}}
+    p = photo(i)
+    p = {**p, "adj": {"dust": 1} if imaging.dusty(p) else {}}
     name = f"base-{i:06d}-{'fuld' if full else 'lille'}"
-    f = config.CACHE / f"{name}-{people.cut_key(p)}.jpg"
+    f = config.CACHE / f"{name}-{people.cut_key(p)}{'-clean' if p['adj'] else ''}.jpg"
     if not f.exists():
         with _full if full else _render:
             if not f.exists():
@@ -753,7 +765,7 @@ class LinkIn(BaseModel):
 @app.get("/api/people")
 def people_state():
     people.refresh()
-    return dict(error=people.state["error"], unresolved=people.unresolved())
+    return dict(error=people.state["error"], unresolved=people.unresolved(), local=people.local())
 
 
 @app.post("/api/people")
@@ -762,6 +774,46 @@ def person_add(b: PersonIn):
     if not name:
         raise ValueError(tr("Enter a name."))
     return {"id": people.add(name, confirm=True)}
+
+
+def local_person(i):
+    """A person that can still be changed here. Once in Immich, that is where the name belongs."""
+    x = get("people", i)
+    if x["immich_id"]:
+        raise ValueError(tr("{name} is already in Immich. Change the person there, and fetch people again.", name=x["name"]))
+    if any(f["person"] == i for p in db.rows("SELECT faces FROM photos WHERE upload_state IS NOT NULL") for f in p["faces"]):
+        raise ValueError(tr("Wait until the upload has finished."))
+    return x
+
+
+class RenameIn(PersonIn):
+    both: bool = False
+
+
+@app.put("/api/people/{i}")
+def person_rename(i: int, b: RenameIn):
+    """Correct a name. If someone else already has it, nothing is saved until the user has said whether it is the same person."""
+    name = " ".join(b.name.split())
+    if not name:
+        raise ValueError(tr("Enter a name."))
+    with db.LOCK:
+        local_person(i)
+        same = [x["id"] for x in db.rows("SELECT id, name FROM people WHERE id!=? ORDER BY immich_id IS NULL, id", i) if x["name"].casefold() == name.casefold()]
+        if same and not b.both:
+            return {"same": same[0]}
+        db.update("people", i, name=name, confirm=1, lost=0)
+    return {"same": None}
+
+
+@app.delete("/api/people/{i}")
+def person_delete(i: int):
+    with db.LOCK:
+        local_person(i)
+        before = {p["id"]: meta.missing(p) for p in db.rows("SELECT * FROM photos WHERE approved=1")}
+        people.remove(i)
+        for p in db.rows("SELECT * FROM photos WHERE approved=1"):
+            if set(meta.missing(p)) - set(before[p["id"]]):
+                db.update("photos", p["id"], approved=0)
 
 
 @app.post("/api/people/sync")
@@ -879,7 +931,7 @@ def _stack(b, i=0):
     meta.check_date(date)
     d = dict(date=date, place_id=b.place_id, people=list(dict.fromkeys(b.people)), tags=clean_list(b.tags), album=b.album.strip())
     if b.adj:
-        d["adj"] = b.adj.model_dump()
+        d["adj"] = b.adj.model_dump(exclude={"dust"})
     return dict(name=name, defaults=d)
 
 

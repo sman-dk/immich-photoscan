@@ -122,11 +122,32 @@ def _replace(old, new):
 
 
 def link(person_id, target_id):
-    """Say that a local person is the same as one that exists in Immich."""
+    """Say that a local person is the same as another one, normally one that exists in Immich."""
     a, b = (db.one("SELECT * FROM people WHERE id=?", i) for i in (person_id, target_id))
-    if not a or not b or not b["immich_id"] or a["immich_id"] or person_id == target_id:
+    if not a or not b or a["immich_id"] or person_id == target_id:
         raise ValueError(tr("The people cannot be linked."))
     _replace(person_id, target_id)
+
+
+def remove(person_id):
+    """Delete a local person. Face boxes stay, but without a name."""
+    with db.LOCK:
+        for p in db.rows("SELECT id, faces FROM photos"):
+            if any(f["person"] == person_id for f in p["faces"]):
+                db.update("photos", p["id"], updated=db.now(), faces=[{**f, "person": None} if f["person"] == person_id else f for f in p["faces"] if f["box"] or f["person"] != person_id])
+        for s in db.rows("SELECT * FROM stacks"):
+            if person_id in s["defaults"].get("people", []):
+                db.update("stacks", s["id"], defaults={**s["defaults"], "people": [i for i in s["defaults"]["people"] if i != person_id]})
+        db.execute("DELETE FROM people WHERE id=?", person_id)
+
+
+def local():
+    """People who only exist here, with the number of photos they are on."""
+    n = {}
+    for p in db.rows("SELECT faces FROM photos WHERE deleted=0"):
+        for i in {f["person"] for f in p["faces"] if f["person"]}:
+            n[i] = n.get(i, 0) + 1
+    return [dict(id=x["id"], name=x["name"], photos=n.get(x["id"], 0)) for x in db.rows("SELECT id, name FROM people WHERE immich_id IS NULL ORDER BY name COLLATE NOCASE")]
 
 
 def used_ids():

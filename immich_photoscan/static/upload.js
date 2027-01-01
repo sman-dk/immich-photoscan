@@ -1,4 +1,4 @@
-import {h, api, guard, toast, ask, img, t} from './lib.js';
+import {h, api, guard, toast, ask, img, store, t} from './lib.js';
 import {tokens} from './form.js';
 
 const NAME = {new: t('Not uploaded'), uploaded: t('✓ Uploaded'), changed: t('Changed since upload'), failed: t('Failed'), missing: t('Deleted in Immich'), queued: t('Queued'), uploading: t('Uploading …')};
@@ -42,7 +42,8 @@ export async function uploadPage(root, app) {
     grid.replaceChildren(...(l.length ? l.map(p => h('label', {class: 'card ' + p.status}, h('div', {class: 'im'}, h('img', {src: img(p), alt: p.full_description || t('Photo {n}', {n: p.id}), loading: 'lazy'})),
       h('input', {type: 'checkbox', checked: sel.has(p.id), disabled: busy(p), onchange: e => { e.target.checked ? sel.add(p.id) : sel.delete(p.id); drawBar(); }}),
       h('div', {class: 'tx'}, h('span', {class: 'badge ' + p.status}, NAME[p.status]), h('span', {}, p.full_description || t('No description')), p.place && h('span', {class: 'dim'}, p.place), !p.approved && h('span', {class: 'dim'}, t('Not reviewed')), p.error && h('span', {class: 'err'}, p.error),
-        p.immich_url && h('a', {href: p.immich_url, target: '_blank', rel: 'noopener', style: 'color:var(--acc)', onclick: e => e.stopPropagation()}, t('Open in Immich')))))
+        p.immich_url && h('a', {href: p.immich_url, target: '_blank', rel: 'noopener', style: 'color:var(--acc)', onclick: e => e.stopPropagation()}, t('Open in Immich')),
+        h('a', {href: '#review', style: 'color:var(--acc)', onclick: e => { e.stopPropagation(); store.set('show', p.id); }}, p.approved ? t('Edit details') : t('Review')))))
       : [h('p', {class: 'dim'}, all.length ? t('No photos with that status.') : t('No photos have been sent to review yet.'))]));
   }
   async function load() {
